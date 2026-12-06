@@ -15,8 +15,8 @@ export const authRoutes = new Hono<AppEnv>()
     const supabase = getSupabaseAnon(c.env)
 
     const { data, error } = await supabase.auth.signInWithPassword({ email, password })
-    if (error || !data.session) {
-      return c.json({ error: 'Email atau password salah' }, 401)
+   if (error || !data.session) {
+      return c.json({ error: error?.message || 'Login gagal' }, 401)
     }
 
     return c.json({
