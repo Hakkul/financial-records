@@ -7,7 +7,6 @@ import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
 import InputText from 'primevue/inputtext'
 import Select from 'primevue/select'
-import Tag from 'primevue/tag'
 import { useToast } from 'primevue/usetoast'
 import { api } from '../lib/api'
 
@@ -34,8 +33,8 @@ const { data: users, isLoading } = useQuery({
   queryFn: async () => {
     const res = await api.api.users.$get()
     if (!res.ok) throw new Error('Gagal memuat daftar user')
-    const json = await res.json()
-    return json.data as any[]
+    const json = (await res.json()) as { data: any[] }
+    return json.data
   },
 })
 

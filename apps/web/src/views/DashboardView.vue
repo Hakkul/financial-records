@@ -7,7 +7,7 @@ import Button from 'primevue/button'
 import Tag from 'primevue/tag'
 import InputText from 'primevue/inputtext'
 import { api } from '../lib/api'
-import { isAdminOrAbove, isSuperAdmin } from '../lib/auth'
+import { isAdminOrAbove } from '../lib/auth'
 import { formatRupiah, formatDate } from '../lib/format'
 import TransactionModal from '../components/TransactionModal.vue'
 import ExcelUploadModal from '../components/ExcelUploadModal.vue'
@@ -31,7 +31,7 @@ const { data: transactions, isLoading } = useQuery({
       },
     })
     if (!res.ok) throw new Error('Gagal memuat data transaksi')
-    const json = await res.json()
+    const json = await res.json() as {data: any []}
     return json.data as any[]
   },
 })
