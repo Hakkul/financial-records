@@ -5,8 +5,8 @@ import { getSupabaseAnon } from '../lib/supabase'
 import { AppEnv, requireAuth } from '../middlewares/auth'
 
 const loginSchema = z.object({
-  email: z.string().email('Format email tidak valid'),
-  password: z.string().min(6, 'Password minimal 6 karakter'),
+  email: z.string().email(),
+  password: z.string().min(6),
 })
 
 export const authRoutes = new Hono<AppEnv>()
@@ -14,16 +14,26 @@ export const authRoutes = new Hono<AppEnv>()
     const { email, password } = c.req.valid('json')
     const supabase = getSupabaseAnon(c.env)
 
-    const { data, error } = await supabase.auth.signInWithPassword({ email, password })
-   if (error || !data.session) {
-      return c.json({ error: error?.message || 'Login gagal' }, 401)
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email,
+      password,
+    })
+
+    if (error || !data.session) {
+      return c.json({ error: error?.message || 'Email atau password salah' }, 401)
     }
 
-    return c.json({
-      access_token: data.session.access_token,
-      user: data.user,
-    })
+    return c.json(
+      {
+        access_token: data.session.access_token,
+        user: data.user,
+      },
+      200
+    )
   })
-  .get('/me', requireAuth, (c) => {
-    return c.json({ user: c.get('user') })
+  .get('/me', requireAuth, async (c) => {
+    const user = c.get('user')
+    return c.json({ user }, 200)
   })
+
+export default authRoutes

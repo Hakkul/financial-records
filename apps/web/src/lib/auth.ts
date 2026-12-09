@@ -25,9 +25,9 @@ export async function fetchCurrentUser() {
   }
 
   try {
-    const res = await api.api.auth.me.$get()
+    const res = await api.api.auth.me.$get({})
     if (res.ok) {
-      const data = await res.json()
+      const data = (await res.json()) as { user: UserProfile }
       currentUser.value = data.user
     } else {
       localStorage.removeItem('access_token')
