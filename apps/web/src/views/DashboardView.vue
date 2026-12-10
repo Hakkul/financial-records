@@ -85,10 +85,6 @@ function parseItemDetail(row: TransactionRow) {
   }
 }
 
-function getRowBalance(row: TransactionRow): number {
-  return Number(row.balance_after ?? row.current_balance ?? 0)
-}
-
 // Fetch Data Transaksi
 const {
   data: transactions,
