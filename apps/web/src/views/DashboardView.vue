@@ -113,15 +113,30 @@ const {
 
 const mappedTransactions = computed(() => {
   const list = transactions.value || []
+  let runningBalance = 0
+
   return list.map((item, idx) => {
     const parsed = parseItemDetail(item)
+    const nominal = Number(item.amount || 0)
+
+    // Hitung mutasi saldo berantai secara akurat dari baris pertama ke terakhir
+    if (item.type === 'IN') {
+      runningBalance += nominal
+    } else {
+      runningBalance -= nominal
+    }
+
+    // Gunakan nilai dari backend jika ada & tidak 0, atau gunakan hasil hitung berantai
+    const dbBalance = Number(item.balance_after ?? item.current_balance ?? 0)
+    const finalSaldo = dbBalance !== 0 ? dbBalance : runningBalance
+
     return {
       ...item,
       row_no: idx + 1,
       nama_barang: parsed.nama_barang,
       harga_satuan: parsed.harga_satuan,
       jml: parsed.jml,
-      saldo: getRowBalance(item),
+      saldo: finalSaldo,
     }
   })
 })
