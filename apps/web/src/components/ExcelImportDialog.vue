@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
 import * as XLSX from 'xlsx'
 import { api } from '../lib/api'
 import { formatRupiah } from '../lib/format'
@@ -13,26 +13,59 @@ const emit = defineEmits<{
   (e: 'success', message: string): void
 }>()
 
-const previewRows = ref<any[]>([])
+type PreviewRow = {
+  no: number | string
+  transaction_date: string
+  nama_barang: string
+  harga_satuan: number
+  jml: number
+  amount: number
+  type: 'IN' | 'OUT'
+  saldo_excel: number
+  source_or_destination: string
+  actor_name: string
+  is_fallback_date: boolean
+}
+
+const previewRows = ref<PreviewRow[]>([])
 const loading = ref(false)
 const errorMsg = ref('')
+const fileName = ref('')
 
 const MONTH_MAP: Record<string, string> = {
   jan: '01', januari: '01', january: '01',
-  feb: '02', februari: '02', february: '02',
+  feb: '02', februari: '02', february: '02', peb: '02',
   mar: '03', maret: '03', march: '03',
   apr: '04', april: '04',
   may: '05', mei: '05',
   jun: '06', juni: '06', june: '06',
   jul: '07', juli: '07', july: '07',
-  aug: '08', agu: '08', agustus: '08', august: '08',
+  aug: '08', agu: '08', agt: '08', agustus: '08', august: '08',
   sep: '09', sept: '09', september: '09',
   oct: '10', okt: '10', oktober: '10', october: '10',
-  nov: '11', november: '11',
+  nov: '11', nop: '11', november: '11',
   dec: '12', des: '12', desember: '12', december: '12',
 }
 
-function normalizeDateToYMD(rawVal: any): string {
+function getCol(row: Record<string, any>, names: string[]): any {
+  const keys = Object.keys(row)
+  for (const name of names) {
+    const found = keys.find((k) => k.trim().toLowerCase() === name.toLowerCase())
+    if (found !== undefined) return row[found]
+  }
+  return ''
+}
+
+function normalizeYear(y: string): string {
+  if (y.length === 4) return y
+  if (y.length === 2) return Number(y) > 50 ? `19${y}` : `20${y}`
+  return y
+}
+
+function parseExcelDate(rawVal: any): string | null {
+  if (rawVal === null || rawVal === undefined || rawVal === '') return null
+
+  // 1. Objek Date dari SheetJS (cellDates: true)
   if (rawVal instanceof Date && !isNaN(rawVal.getTime())) {
     const yyyy = rawVal.getFullYear()
     const mm = String(rawVal.getMonth() + 1).padStart(2, '0')
@@ -40,31 +73,70 @@ function normalizeDateToYMD(rawVal: any): string {
     return `${yyyy}-${mm}-${dd}`
   }
 
-  const str = String(rawVal || '').trim()
-  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str
-
-  const dmy = str.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/)
-  if (dmy) {
-    return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`
+  // 2. Angka serial tanggal Excel (misal: 43101 -> 2018-01-01, 44561 -> 2021-12-31)
+  if (typeof rawVal === 'number' && rawVal > 20000 && rawVal < 70000) {
+    const excelEpoch = new Date(Date.UTC(1899, 11, 30))
+    const parsed = new Date(excelEpoch.getTime() + rawVal * 86400000)
+    const yyyy = parsed.getUTCFullYear()
+    const mm = String(parsed.getUTCMonth() + 1).padStart(2, '0')
+    const dd = String(parsed.getUTCDate()).padStart(2, '0')
+    return `${yyyy}-${mm}-${dd}`
   }
 
-  const textMonth = str.match(/^(\d{1,2})[\s\-\/]+([a-zA-Z]+)[\s\-\/]+(\d{4})$/)
+  const str = String(rawVal).trim()
+  if (!str) return null
+
+  // 3. Format YYYY-MM-DD atau YYYY/MM/DD
+  const ymd = str.match(/^(\d{4})[\/\-\.](\d{1,2})[\/\-\.](\d{1,2})$/)
+  if (ymd) {
+    return `${ymd[1]}-${ymd[2].padStart(2, '0')}-${ymd[3].padStart(2, '0')}`
+  }
+
+  // 4. Format DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY atau tahun 2 digit (DD/MM/YY)
+  const dmy = str.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})$/)
+  if (dmy) {
+    const year = normalizeYear(dmy[3])
+    return `${year}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`
+  }
+
+  // 5. Format teks bulan: "01 Jan 2018", "14-Agt-2021", "5 Mei 21"
+  const textMonth = str.match(/^(\d{1,2})[\s\-\/\.,]+([a-zA-Z]+)[\s\-\/\.,]+(\d{2,4})$/)
   if (textMonth) {
     const day = textMonth[1].padStart(2, '0')
     const month = MONTH_MAP[textMonth[2].toLowerCase()]
-    const year = textMonth[3]
+    const year = normalizeYear(textMonth[3])
     if (month) return `${year}-${month}-${day}`
   }
 
-  const now = new Date()
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+  return null
 }
+
+function cleanNumber(val: any): number {
+  if (typeof val === 'number') return isNaN(val) ? 0 : val
+  const str = String(val || '').trim()
+  if (!str) return 0
+  // Hapus "Rp", spasi, dan pemisah ribuan titik/koma sesuai format angka
+  const cleaned = str.replace(/[^0-9.-]/g, '')
+  const num = Number(cleaned)
+  return isNaN(num) ? 0 : num
+}
+
+const fallbackDateCount = computed(
+  () => previewRows.value.filter((r) => r.is_fallback_date).length
+)
+
+const dateRangeSummary = computed(() => {
+  if (previewRows.value.length === 0) return ''
+  const first = previewRows.value[0].transaction_date
+  const last = previewRows.value[previewRows.value.length - 1].transaction_date
+  return `${first} s/d ${last}`
+})
 
 function downloadTemplate() {
   const sampleData = [
     {
       No: 1,
-      Tanggal: '2026-12-09',
+      Tanggal: '2021-01-05',
       'Nama Barang': 'Voucher Android',
       'Harga Satuan': 1500,
       Jml: 2,
@@ -74,7 +146,7 @@ function downloadTemplate() {
     },
     {
       No: 2,
-      Tanggal: '2026-12-10',
+      Tanggal: '2021-01-06',
       'Nama Barang': 'Belanja DVD',
       'Harga Satuan': 1700,
       Jml: 1,
@@ -107,75 +179,126 @@ function handleFileUpload(event: Event) {
   const file = input.files?.[0]
   if (!file) return
 
+  fileName.value = file.name
+
   const reader = new FileReader()
   reader.onload = (e) => {
     try {
       const data = new Uint8Array(e.target?.result as ArrayBuffer)
       const workbook = XLSX.read(data, { type: 'array', cellDates: true })
       const firstSheet = workbook.Sheets[workbook.SheetNames[0]]
-      const rawRows = XLSX.utils.sheet_to_json<Record<string, any>>(firstSheet, { defval: '' })
+
+      // Baca baris mentah; jika header tidak di baris 1, cari baris yang mengandung "Nama Barang"
+      const matrix = XLSX.utils.sheet_to_json<any[]>(firstSheet, { header: 1, defval: '' })
+      const headerRowIdx = matrix.findIndex((row) =>
+        Array.isArray(row) &&
+        row.some((cell) => String(cell).trim().toLowerCase() === 'nama barang')
+      )
+
+      const rawRows = XLSX.utils.sheet_to_json<Record<string, any>>(firstSheet, {
+        defval: '',
+        range: headerRowIdx >= 0 ? headerRowIdx : 0,
+      })
 
       let prevSaldo = 0
       let lastNamaBarang = ''
+      let lastValidDate = ''
 
-      previewRows.value = rawRows
-        .filter((row) => row['Nama Barang'] || row['Total Harga'])
-        .map((row, idx) => {
-          const hargaSatuan = Number(String(row['Harga Satuan']).replace(/[^0-9.-]/g, '')) || 0
-          const jmlRaw = Number(String(row['Jml']).replace(/[^0-9.-]/g, ''))
-          const jml = !isNaN(jmlRaw) && jmlRaw > 0 ? jmlRaw : 1
-          const rawTotal = Number(String(row['Total Harga']).replace(/[^0-9.-]/g, ''))
-          const totalHarga =
-            !isNaN(rawTotal) && rawTotal !== 0 ? Math.abs(rawTotal) : hargaSatuan * jml
+      const parsedList: PreviewRow[] = []
 
-          const currentSaldo = Number(String(row['Saldo']).replace(/[^0-9.-]/g, ''))
+      rawRows.forEach((row, idx) => {
+        const rawNama = String(getCol(row, ['Nama Barang', 'Keterangan', 'Uraian']) || '').trim()
+        const rawTotalCol = getCol(row, ['Total Harga', 'Total', 'Nominal'])
 
-          const jenisText = String(row['Jenis'] || '').toLowerCase()
-          let isOut = false
-          if (jenisText) {
-            isOut = jenisText.includes('keluar') || jenisText === 'out'
-          } else if (!isNaN(currentSaldo) && String(row['Saldo']).trim() !== '') {
-            isOut = currentSaldo < prevSaldo
-          } else {
-            isOut = rawTotal < 0
-          }
+        // Lewati baris kosong atau baris total/jumlah di akhir tabel
+        if (!rawNama && !rawTotalCol) return
+        if (['total', 'jumlah', 'saldo akhir'].includes(rawNama.toLowerCase())) return
 
-          if (!isNaN(currentSaldo) && String(row['Saldo']).trim() !== '') {
-            prevSaldo = currentSaldo
-          }
+        // Parsing Tanggal
+        const rawTanggal = getCol(row, ['Tanggal', 'Tgl', 'Date'])
+        const parsedDate = parseExcelDate(rawTanggal)
+        let finalDate = ''
+        let isFallback = false
 
-          let namaBarang = String(row['Nama Barang'] || '').trim()
-          if (namaBarang === '"' || namaBarang === '" "') {
-            namaBarang = lastNamaBarang || 'Transaksi Kas'
-          } else if (namaBarang.startsWith('"') && lastNamaBarang) {
-            const firstWord = lastNamaBarang.split(' ')[0]
-            namaBarang = namaBarang.replace(/^"+/, firstWord).trim()
-          }
-          if (namaBarang) lastNamaBarang = namaBarang
+        if (parsedDate) {
+          finalDate = parsedDate
+          lastValidDate = parsedDate
+        } else if (lastValidDate) {
+          finalDate = lastValidDate
+        } else {
+          finalDate = '2018-01-01'
+          isFallback = true
+        }
 
-          return {
-            no: row['No'] || idx + 1,
-            transaction_date: normalizeDateToYMD(row['Tanggal']),
-            nama_barang: namaBarang,
-            harga_satuan: hargaSatuan,
-            jml,
-            amount: totalHarga,
-            type: (isOut ? 'OUT' : 'IN') as 'IN' | 'OUT',
-            saldo_excel: isNaN(currentSaldo) ? 0 : currentSaldo,
-            source_or_destination:
-              jml > 1 || hargaSatuan > 0
-                ? `${namaBarang} (${jml} x ${formatRupiah(hargaSatuan)})`
-                : namaBarang,
-            actor_name: 'Import Excel',
-          }
+        // Parsing Harga Satuan, Jml, dan Total Harga
+        const hargaSatuan = cleanNumber(getCol(row, ['Harga Satuan', 'Harga']))
+        const jmlRaw = cleanNumber(getCol(row, ['Jml', 'Jumlah', 'Qty']))
+        const jml = jmlRaw > 0 ? jmlRaw : 1
+        const rawTotal = cleanNumber(rawTotalCol)
+        const totalHarga = rawTotal !== 0 ? Math.abs(rawTotal) : hargaSatuan * jml
+
+        if (totalHarga <= 0) return
+
+        // Deteksi Pemasukan (IN) vs Pengeluaran (OUT)
+        const rawSaldoVal = getCol(row, ['Saldo'])
+        const hasSaldo = String(rawSaldoVal).trim() !== ''
+        const currentSaldo = cleanNumber(rawSaldoVal)
+        const jenisText = String(getCol(row, ['Jenis', 'Tipe']) || '').toLowerCase()
+
+        let isOut = false
+        if (jenisText) {
+          isOut = jenisText.includes('keluar') || jenisText === 'out' || jenisText === 'kredit'
+        } else if (hasSaldo) {
+          isOut = currentSaldo < prevSaldo
+        } else {
+          isOut = rawTotal < 0
+        }
+
+        if (hasSaldo) {
+          prevSaldo = currentSaldo
+        }
+
+        // Tangani tanda kutip pengulangan nama barang di Excel (misal: " atau " 16 GB)
+        let namaBarang = rawNama
+        if (namaBarang === '"' || namaBarang === '" "') {
+          namaBarang = lastNamaBarang || 'Transaksi Kas'
+        } else if (namaBarang.startsWith('"') && lastNamaBarang) {
+          const firstWord = lastNamaBarang.split(' ')[0]
+          namaBarang = namaBarang.replace(/^"+/, firstWord).trim()
+        }
+        if (namaBarang) lastNamaBarang = namaBarang
+
+        parsedList.push({
+          no: getCol(row, ['No']) || idx + 1,
+          transaction_date: finalDate,
+          nama_barang: namaBarang,
+          harga_satuan: hargaSatuan,
+          jml,
+          amount: totalHarga,
+          type: isOut ? 'OUT' : 'IN',
+          saldo_excel: hasSaldo ? currentSaldo : 0,
+          source_or_destination:
+            jml > 1 || hargaSatuan > 0
+              ? `${namaBarang} (${jml} x ${formatRupiah(hargaSatuan)})`
+              : namaBarang,
+          actor_name: 'Import Excel',
+          is_fallback_date: isFallback,
         })
-        .filter((item) => item.amount > 0)
+      })
+
+      if (parsedList.length === 0) {
+        errorMsg.value =
+          'Tidak ada baris transaksi valid yang ditemukan. Pastikan header kolom sesuai template.'
+      }
+
+      previewRows.value = parsedList
     } catch {
-      errorMsg.value = 'Gagal membaca file. Pastikan format file adalah .xlsx atau .xls.'
+      errorMsg.value = 'Gagal membaca file Excel. Pastikan format file adalah .xlsx atau .xls.'
     } finally {
       input.value = ''
     }
   }
+
   reader.readAsArrayBuffer(file)
 }
 
@@ -183,6 +306,7 @@ async function saveImportedData() {
   if (previewRows.value.length === 0) return
   loading.value = true
   errorMsg.value = ''
+
   try {
     const items = previewRows.value.map((item) => ({
       transaction_date: item.transaction_date,
@@ -202,19 +326,26 @@ async function saveImportedData() {
       const msg =
         resData?.error?.issues?.[0]?.message ||
         resData?.error ||
-        `Gagal menyimpan (${res.status})`
+        `Gagal menyimpan data (${res.status})`
       throw new Error(msg)
     }
 
-    const successText = resData.message || `${items.length} baris transaksi berhasil direkap.`
+    const successText = resData.message || `${items.length} transaksi berhasil diimport ke kas.`
     previewRows.value = []
+    fileName.value = ''
     emit('update:visible', false)
     emit('success', successText)
   } catch (err: any) {
-    errorMsg.value = err.message || 'Terjadi kesalahan saat menyimpan data Excel.'
+    errorMsg.value = err.message || 'Terjadi kesalahan saat menyimpan ke server.'
   } finally {
     loading.value = false
   }
+}
+
+function clearPreview() {
+  previewRows.value = []
+  fileName.value = ''
+  errorMsg.value = ''
 }
 
 function closeModal() {
@@ -237,7 +368,7 @@ function closeModal() {
           <div>
             <h3 class="text-lg font-bold text-slate-800">Import & Preview Rekapan Excel</h3>
             <p class="text-xs text-slate-500 mt-0.5">
-              Unggah file Excel buku kas atau unduh template resmi terlebih dahulu
+              Unggah buku kas Excel (.xlsx / .xls) dan periksa pratinjau tanggal & nominal sebelum disimpan
             </p>
           </div>
           <button
@@ -264,12 +395,14 @@ function closeModal() {
             <span>{{ errorMsg }}</span>
           </div>
 
-          <!-- Area Pilih File & Download Template -->
+          <!-- Area Upload & Download Template -->
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 rounded-xl bg-slate-50 border border-dashed border-slate-300">
             <div>
-              <p class="text-sm font-semibold text-slate-800">1. Siapkan atau Pilih File Excel (.xlsx / .xls)</p>
+              <p class="text-sm font-semibold text-slate-800">
+                {{ fileName ? `File terpilih: ${fileName}` : '1. Siapkan atau Pilih File Excel (.xlsx / .xls)' }}
+              </p>
               <p class="text-xs text-slate-500 mt-1">
-                Kolom: No, Tanggal, Nama Barang, Harga Satuan, Jml, Total Harga, Jenis, Saldo
+                Kolom wajib: No, Tanggal, Nama Barang, Harga Satuan, Jml, Total Harga, Saldo
               </p>
             </div>
             <div class="flex flex-wrap items-center gap-2.5 shrink-0">
@@ -294,16 +427,29 @@ function closeModal() {
             </div>
           </div>
 
-          <!-- Tabel Preview -->
+          <!-- Peringatan jika ada tanggal fallback -->
+          <div
+            v-if="fallbackDateCount > 0"
+            class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs"
+          >
+            Perhatian: Terdapat <strong>{{ fallbackDateCount }}</strong> baris awal yang tidak memiliki tanggal valid sehingga diisi default <code>2018-01-01</code>.
+          </div>
+
+          <!-- Tabel Pratinjau -->
           <div v-if="previewRows.length > 0" class="space-y-2.5">
-            <div class="flex items-center justify-between">
-              <p class="text-sm font-semibold text-slate-700">
-                Pratinjau Data ({{ previewRows.length }} Baris Siap Disimpan)
-              </p>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-3">
+                <p class="text-sm font-semibold text-slate-700">
+                  Pratinjau Data ({{ previewRows.length }} Baris)
+                </p>
+                <span class="px-2.5 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-700">
+                  Rentang Tanggal: {{ dateRangeSummary }}
+                </span>
+              </div>
               <button
                 type="button"
-                class="text-xs text-rose-600 hover:underline cursor-pointer"
-                @click="previewRows = []"
+                class="text-xs font-medium text-rose-600 hover:underline cursor-pointer"
+                @click="clearPreview"
               >
                 Bersihkan Pratinjau
               </button>
@@ -325,11 +471,19 @@ function closeModal() {
                     </tr>
                   </thead>
                   <tbody class="divide-y divide-slate-200 bg-white">
-                    <tr v-for="row in previewRows" :key="row.no" class="hover:bg-slate-50">
+                    <tr
+                      v-for="(row, idx) in previewRows"
+                      :key="idx"
+                      class="hover:bg-slate-50"
+                    >
                       <td class="px-3.5 py-2 text-slate-500">{{ row.no }}</td>
-                      <td class="px-3.5 py-2 text-slate-700 whitespace-nowrap">{{ row.transaction_date }}</td>
+                      <td class="px-3.5 py-2 text-slate-700 whitespace-nowrap font-mono text-xs">
+                        {{ row.transaction_date }}
+                      </td>
                       <td class="px-3.5 py-2 font-medium text-slate-800">{{ row.nama_barang }}</td>
-                      <td class="px-3.5 py-2 text-slate-600 text-right whitespace-nowrap">{{ formatRupiah(row.harga_satuan) }}</td>
+                      <td class="px-3.5 py-2 text-slate-600 text-right whitespace-nowrap">
+                        {{ formatRupiah(row.harga_satuan) }}
+                      </td>
                       <td class="px-3.5 py-2 text-slate-700 text-center">{{ row.jml }}</td>
                       <td
                         class="px-3.5 py-2 font-semibold text-right whitespace-nowrap"
