@@ -31,7 +31,8 @@ export const transactionRoutes = new Hono<AppEnv>()
         recorder:profiles!transactions_recorded_by_fkey(full_name, email),
         updater:profiles!transactions_updated_by_fkey(full_name, email)
       `)
-      .order('id', { ascending: false })
+      .order('transaction_date', { ascending: true })
+      .order('id', { ascending: true })
 
     if (start_date) query = query.gte('transaction_date', start_date)
     if (end_date) query = query.lte('transaction_date', end_date)
