@@ -241,7 +241,6 @@ let prevSaldo = 0
 
       rawRows.forEach((row, idx) => {
         const rawNama = String(getCol(row, ['Nama Barang', 'Keterangan', 'Uraian']) || '').trim()
-        const rawTotalCol = getCol(row, ['Total Harga', 'Total', 'Nominal'])
         const rawSaldoVal = getCol(row, ['Saldo'])
 
         const saldoStr = String(rawSaldoVal).trim()
