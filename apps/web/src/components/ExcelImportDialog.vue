@@ -22,6 +22,7 @@ type PreviewRow = {
   amount: number
   type: 'IN' | 'OUT'
   saldo_excel: number
+  saldo_hitung: number
   source_or_destination: string
   actor_name: string
   is_fallback_date: boolean
@@ -113,9 +114,29 @@ function parseExcelDate(rawVal: any): string | null {
 
 function cleanNumber(val: any): number {
   if (typeof val === 'number') return isNaN(val) ? 0 : val
-  const str = String(val || '').trim()
-  if (!str) return 0
-  // Hapus "Rp", spasi, dan pemisah ribuan titik/koma sesuai format angka
+  let str = String(val || '').trim()
+  if (!str || str === '-') return 0
+
+  // Hapus simbol mata uang "Rp" dan spasi
+  str = str.replace(/rp/gi, '').replace(/\s+/g, '')
+
+  // Jika ada titik dan koma sekaligus (misal: 1.500.000,00 -> format Indonesia)
+  if (str.includes('.') && str.includes(',')) {
+    str = str.replace(/\./g, '').replace(',', '.')
+  } else if (str.includes('.')) {
+    // Jika titik diikuti 3 digit (misal: 771.960 atau 3.663.000), itu pemisah ribuan
+    if (/\.\d{3}($|\D)/.test(str)) {
+      str = str.replace(/\./g, '')
+    }
+  } else if (str.includes(',')) {
+    // Jika koma diikuti 3 digit (misal: 771,960), itu pemisah ribuan; selain itu desimal
+    if (/,\d{3}($|\D)/.test(str)) {
+      str = str.replace(/,/g, '')
+    } else {
+      str = str.replace(',', '.')
+    }
+  }
+
   const cleaned = str.replace(/[^0-9.-]/g, '')
   const num = Number(cleaned)
   return isNaN(num) ? 0 : num
@@ -130,6 +151,16 @@ const dateRangeSummary = computed(() => {
   const first = previewRows.value[0].transaction_date
   const last = previewRows.value[previewRows.value.length - 1].transaction_date
   return `${first} s/d ${last}`
+})
+
+const finalCalculatedSaldo = computed(() => {
+  if (previewRows.value.length === 0) return 0
+  return previewRows.value[previewRows.value.length - 1].saldo_hitung
+})
+
+const finalExcelSaldo = computed(() => {
+  if (previewRows.value.length === 0) return 0
+  return previewRows.value[previewRows.value.length - 1].saldo_excel
 })
 
 function downloadTemplate() {
@@ -188,11 +219,12 @@ function handleFileUpload(event: Event) {
       const workbook = XLSX.read(data, { type: 'array', cellDates: true })
       const firstSheet = workbook.Sheets[workbook.SheetNames[0]]
 
-      // Baca baris mentah; jika header tidak di baris 1, cari baris yang mengandung "Nama Barang"
+      // Cari baris header yang mengandung kolom "Nama Barang"
       const matrix = XLSX.utils.sheet_to_json<any[]>(firstSheet, { header: 1, defval: '' })
-      const headerRowIdx = matrix.findIndex((row) =>
-        Array.isArray(row) &&
-        row.some((cell) => String(cell).trim().toLowerCase() === 'nama barang')
+      const headerRowIdx = matrix.findIndex(
+        (row) =>
+          Array.isArray(row) &&
+          row.some((cell) => String(cell).trim().toLowerCase() === 'nama barang')
       )
 
       const rawRows = XLSX.utils.sheet_to_json<Record<string, any>>(firstSheet, {
@@ -200,7 +232,8 @@ function handleFileUpload(event: Event) {
         range: headerRowIdx >= 0 ? headerRowIdx : 0,
       })
 
-      let prevSaldo = 0
+let prevSaldo = 0
+      let runningSaldo = 0
       let lastNamaBarang = ''
       let lastValidDate = ''
 
@@ -209,10 +242,15 @@ function handleFileUpload(event: Event) {
       rawRows.forEach((row, idx) => {
         const rawNama = String(getCol(row, ['Nama Barang', 'Keterangan', 'Uraian']) || '').trim()
         const rawTotalCol = getCol(row, ['Total Harga', 'Total', 'Nominal'])
+        const rawSaldoVal = getCol(row, ['Saldo'])
 
-        // Lewati baris kosong atau baris total/jumlah di akhir tabel
-        if (!rawNama && !rawTotalCol) return
-        if (['total', 'jumlah', 'saldo akhir'].includes(rawNama.toLowerCase())) return
+        const saldoStr = String(rawSaldoVal).trim()
+        const hasSaldo = saldoStr !== '' && saldoStr !== '-'
+        const currentSaldo = cleanNumber(rawSaldoVal)
+
+        // Lewati baris kosong, baris rekap/subtotal tahunan, atau baris yang tidak punya kolom Saldo
+        if (!hasSaldo) return
+        if (['total', 'jumlah', 'saldo akhir', 'subtotal'].includes(rawNama.toLowerCase())) return
 
         // Parsing Tanggal
         const rawTanggal = getCol(row, ['Tanggal', 'Tgl', 'Date'])
@@ -230,36 +268,23 @@ function handleFileUpload(event: Event) {
           isFallback = true
         }
 
-        // Parsing Harga Satuan, Jml, dan Total Harga
+        // Parsing Harga Satuan & Jml
         const hargaSatuan = cleanNumber(getCol(row, ['Harga Satuan', 'Harga']))
         const jmlRaw = cleanNumber(getCol(row, ['Jml', 'Jumlah', 'Qty']))
         const jml = jmlRaw > 0 ? jmlRaw : 1
-        const rawTotal = cleanNumber(rawTotalCol)
-        const totalHarga = rawTotal !== 0 ? Math.abs(rawTotal) : hargaSatuan * jml
 
-        if (totalHarga <= 0) return
+        // Hitung mutasi mutlak dari pergerakan kolom Saldo Excel
+        const delta = currentSaldo - prevSaldo
+        if (delta === 0) return // Lewati baris header pemisah/keterangan yang tidak mengubah saldo
 
-        // Deteksi Pemasukan (IN) vs Pengeluaran (OUT)
-        const rawSaldoVal = getCol(row, ['Saldo'])
-        const hasSaldo = String(rawSaldoVal).trim() !== ''
-        const currentSaldo = cleanNumber(rawSaldoVal)
-        const jenisText = String(getCol(row, ['Jenis', 'Tipe']) || '').toLowerCase()
+        const isOut = delta < 0
+        const totalHarga = Math.abs(delta)
 
-        let isOut = false
-        if (jenisText) {
-          isOut = jenisText.includes('keluar') || jenisText === 'out' || jenisText === 'kredit'
-        } else if (hasSaldo) {
-          isOut = currentSaldo < prevSaldo
-        } else {
-          isOut = rawTotal < 0
-        }
-
-        if (hasSaldo) {
-          prevSaldo = currentSaldo
-        }
+        prevSaldo = currentSaldo
+        runningSaldo += isOut ? -totalHarga : totalHarga
 
         // Tangani tanda kutip pengulangan nama barang di Excel (misal: " atau " 16 GB)
-        let namaBarang = rawNama
+        let namaBarang = rawNama || 'Mutasi Saldo Kas'
         if (namaBarang === '"' || namaBarang === '" "') {
           namaBarang = lastNamaBarang || 'Transaksi Kas'
         } else if (namaBarang.startsWith('"') && lastNamaBarang) {
@@ -272,13 +297,14 @@ function handleFileUpload(event: Event) {
           no: getCol(row, ['No']) || idx + 1,
           transaction_date: finalDate,
           nama_barang: namaBarang,
-          harga_satuan: hargaSatuan,
+          harga_satuan: hargaSatuan > 0 ? hargaSatuan : totalHarga,
           jml,
           amount: totalHarga,
           type: isOut ? 'OUT' : 'IN',
-          saldo_excel: hasSaldo ? currentSaldo : 0,
+          saldo_excel: currentSaldo,
+          saldo_hitung: runningSaldo,
           source_or_destination:
-            jml > 1 || hargaSatuan > 0
+            jml > 1 && hargaSatuan > 0
               ? `${namaBarang} (${jml} x ${formatRupiah(hargaSatuan)})`
               : namaBarang,
           actor_name: 'Import Excel',
@@ -368,7 +394,7 @@ function closeModal() {
           <div>
             <h3 class="text-lg font-bold text-slate-800">Import & Preview Rekapan Excel</h3>
             <p class="text-xs text-slate-500 mt-0.5">
-              Unggah buku kas Excel (.xlsx / .xls) dan periksa pratinjau tanggal & nominal sebelum disimpan
+              Unggah buku kas Excel (.xlsx / .xls) dan periksa pratinjau tanggal & saldo sebelum disimpan
             </p>
           </div>
           <button
@@ -436,14 +462,23 @@ function closeModal() {
           </div>
 
           <!-- Tabel Pratinjau -->
-          <div v-if="previewRows.length > 0" class="space-y-2.5">
+          <div v-if="previewRows.length > 0" class="space-y-3">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <div class="flex items-center gap-3">
+              <div class="flex flex-wrap items-center gap-2">
                 <p class="text-sm font-semibold text-slate-700">
                   Pratinjau Data ({{ previewRows.length }} Baris)
                 </p>
                 <span class="px-2.5 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-700">
-                  Rentang Tanggal: {{ dateRangeSummary }}
+                  Tanggal: {{ dateRangeSummary }}
+                </span>
+                <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/20">
+                  Saldo Akhir Hitung: {{ formatRupiah(finalCalculatedSaldo) }}
+                </span>
+                <span
+                  v-if="finalExcelSaldo > 0"
+                  class="px-2.5 py-0.5 rounded-full text-xs font-medium bg-sky-50 text-sky-700 ring-1 ring-inset ring-sky-600/20"
+                >
+                  Saldo Akhir Excel: {{ formatRupiah(finalExcelSaldo) }}
                 </span>
               </div>
               <button
