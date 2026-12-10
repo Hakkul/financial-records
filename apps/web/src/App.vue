@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { currentUser, isSuperAdmin } from './lib/auth'
+import { currentUser, isSuperAdmin, logoutUser } from './lib/auth'
 
 const route = useRoute()
 const router = useRouter()
@@ -19,7 +19,7 @@ const roleLabel = computed(() => {
 })
 
 function handleLogout() {
-  // clearSession()
+  logoutUser()
   router.push('/login')
 }
 </script>

@@ -2,7 +2,7 @@
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../lib/api'
-import { fetchCurrentUser } from '../lib/auth'
+import { fetchCurrentUser, setSession } from '../lib/auth'
 
 const router = useRouter()
 
@@ -24,12 +24,22 @@ async function handleLogin() {
       },
     })
 
-    const data = (await res.json()) as any
+   const data = (await res.json()) as any
     if (!res.ok) {
       throw new Error(data?.error || 'Email atau password salah')
     }
 
-    data.access_token
+    const token =
+      data?.access_token ||
+      data?.token ||
+      data?.session?.access_token ||
+      data?.data?.access_token
+
+    if (!token) {
+      throw new Error('Token sesi tidak ditemukan pada respons login')
+    }
+
+    setSession(token)
     await fetchCurrentUser()
     router.push('/')
   } catch (err: any) {

@@ -2,17 +2,6 @@
 import { ref, computed } from 'vue'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/vue-query'
 import * as XLSX from 'xlsx'
-import DataTable from 'primevue/datatable'
-import Column from 'primevue/column'
-import Button from 'primevue/button'
-import Dialog from 'primevue/dialog'
-import InputText from 'primevue/inputtext'
-import InputNumber from 'primevue/inputnumber'
-import DatePicker from 'primevue/datepicker'
-import SelectButton from 'primevue/selectbutton'
-import Tag from 'primevue/tag'
-import Textarea from 'primevue/textarea'
-import { useToast } from 'primevue/usetoast'
 import { api } from '../lib/api'
 import { isAdminOrAbove } from '../lib/auth'
 import { formatRupiah, formatDate } from '../lib/format'
@@ -24,29 +13,44 @@ type TransactionRow = {
   actor_name: string
   type: 'IN' | 'OUT'
   source_or_destination: string
-  previous_balance: number
+  previous_balance?: number
+  current_balance?: number
+  balance_before?: number
+  balance_after?: number
   amount: number
-  current_balance: number
   notes: string | null
-  recorder?: { full_name: string; email: string } | null
-  updater?: { full_name: string; email: string } | null
 }
 
-const toast = useToast()
 const queryClient = useQueryClient()
 
-// Filter state (kosong secara default agar seluruh buku kas tampil berurutan dari awal)
-const startDate = ref<Date | null>(null)
-const endDate = ref<Date | null>(null)
-const searchQuery = ref('')
+// Toast Notification Tailwind
+const toastState = ref<{ show: boolean; type: 'success' | 'error'; message: string }>({
+  show: false,
+  type: 'success',
+  message: '',
+})
 
-// Dialog state
+function showToast(type: 'success' | 'error', message: string) {
+  toastState.value = { show: true, type, message }
+  setTimeout(() => {
+    toastState.value.show = false
+  }, 4000)
+}
+
+// Filter & Pagination State
+const startDate = ref<string>('')
+const endDate = ref<string>('')
+const searchQuery = ref<string>('')
+const currentPage = ref<number>(1)
+const pageSize = ref<number>(15)
+
+// Dialog State
 const showExcelDialog = ref(false)
 const showFormDialog = ref(false)
 const editingId = ref<number | null>(null)
 
-// Form state sesuai struktur Excel (Tanggal, Nama Barang, Harga Satuan, Jml, Total Harga, Jenis)
-const formDate = ref<Date>(new Date())
+// Form State Tambah / Edit
+const formDate = ref<string>(new Date().toISOString().split('T')[0])
 const formType = ref<'IN' | 'OUT'>('IN')
 const formNamaBarang = ref('')
 const formHargaSatuan = ref<number | null>(null)
@@ -59,20 +63,6 @@ const formTotalHarga = computed(() => {
   return harga * jml
 })
 
-const typeOptions = [
-  { label: 'Pemasukan (Masuk)', value: 'IN' },
-  { label: 'Pengeluaran (Keluar)', value: 'OUT' },
-]
-
-function toYMD(d: Date | null): string | undefined {
-  if (!d) return undefined
-  const yyyy = d.getFullYear()
-  const mm = String(d.getMonth() + 1).padStart(2, '0')
-  const dd = String(d.getDate()).padStart(2, '0')
-  return `${yyyy}-${mm}-${dd}`
-}
-
-// Ekstrak Nama Barang, Harga Satuan, dan Jml dari string tersimpan (misal: "Voucher Android (2 x Rp 1.500)")
 function parseItemDetail(row: TransactionRow) {
   const raw = row.source_or_destination || ''
   const match = raw.match(/^(.*?)\s*\((\d+)\s*x\s*Rp\s*([\d.,]+)\)$/i)
@@ -95,7 +85,11 @@ function parseItemDetail(row: TransactionRow) {
   }
 }
 
-// Fetch data transaksi
+function getRowBalance(row: TransactionRow): number {
+  return Number(row.balance_after ?? row.current_balance ?? 0)
+}
+
+// Fetch Data Transaksi
 const {
   data: transactions,
   isLoading,
@@ -105,8 +99,8 @@ const {
   queryFn: async () => {
     const res = await api.api.transactions.$get({
       query: {
-        start_date: toYMD(startDate.value),
-        end_date: toYMD(endDate.value),
+        start_date: startDate.value || undefined,
+        end_date: endDate.value || undefined,
       },
     })
     if (!res.ok) {
@@ -117,21 +111,21 @@ const {
   },
 })
 
-// Gabungkan data dengan hasil parsing kolom Excel
 const mappedTransactions = computed(() => {
   const list = transactions.value || []
-  return list.map((item) => {
+  return list.map((item, idx) => {
     const parsed = parseItemDetail(item)
     return {
       ...item,
+      row_no: idx + 1,
       nama_barang: parsed.nama_barang,
       harga_satuan: parsed.harga_satuan,
       jml: parsed.jml,
+      saldo: getRowBalance(item),
     }
   })
 })
 
-// Filter pencarian lokal
 const filteredTransactions = computed(() => {
   const q = searchQuery.value.trim().toLowerCase()
   if (!q) return mappedTransactions.value
@@ -144,13 +138,22 @@ const filteredTransactions = computed(() => {
   )
 })
 
-// Ringkasan saldo & total pemasukan/pengeluaran
-// Ringkasan saldo & total pemasukan/pengeluaran
+// Pagination Computed
+const totalPages = computed(() =>
+  Math.max(1, Math.ceil(filteredTransactions.value.length / pageSize.value))
+)
+
+const paginatedTransactions = computed(() => {
+  const safePage = Math.min(currentPage.value, totalPages.value)
+  const start = (safePage - 1) * pageSize.value
+  return filteredTransactions.value.slice(start, start + pageSize.value)
+})
+
+// Ringkasan Saldo & Statistik
 const latestBalance = computed(() => {
-  const list = transactions.value || []
+  const list = mappedTransactions.value
   if (list.length === 0) return 0
-  const lastRow = list[list.length - 1] as any
-  return Number(lastRow.balance_after ?? lastRow.current_balance ?? 0)
+  return list[list.length - 1].saldo
 })
 
 const totalIncome = computed(() => {
@@ -166,12 +169,12 @@ const totalExpense = computed(() => {
 })
 
 function resetFilters() {
-  startDate.value = null
-  endDate.value = null
+  startDate.value = ''
+  endDate.value = ''
   searchQuery.value = ''
+  currentPage.value = 1
 }
 
-// Export rekapan saat ini ke file Excel dengan struktur kolom yang sama
 function exportToExcel() {
   if (filteredTransactions.value.length === 0) return
 
@@ -183,7 +186,7 @@ function exportToExcel() {
     Jml: item.jml,
     'Total Harga': item.amount,
     Jenis: item.type === 'IN' ? 'Pemasukan' : 'Pengeluaran',
-    Saldo: Number((item as any).balance_after ?? item.current_balance ?? 0),
+    Saldo: item.saldo,
   }))
 
   const worksheet = XLSX.utils.json_to_sheet(exportRows)
@@ -200,13 +203,13 @@ function exportToExcel() {
 
   const workbook = XLSX.utils.book_new()
   XLSX.utils.book_append_sheet(workbook, worksheet, 'Rekapan Kas TKJ')
-  XLSX.writeFile(workbook, `Rekapan_Kas_TKJ_${toYMD(new Date())}.xlsx`)
+  const today = new Date().toISOString().split('T')[0]
+  XLSX.writeFile(workbook, `Rekapan_Kas_TKJ_${today}.xlsx`)
 }
 
-// Buka modal Tambah Transaksi
 function openAddModal() {
   editingId.value = null
-  formDate.value = new Date()
+  formDate.value = new Date().toISOString().split('T')[0]
   formType.value = 'IN'
   formNamaBarang.value = ''
   formHargaSatuan.value = null
@@ -215,11 +218,9 @@ function openAddModal() {
   showFormDialog.value = true
 }
 
-// Buka modal Edit Transaksi
 function openEditModal(row: any) {
   editingId.value = row.id
-  const [y, m, d] = row.transaction_date.split('-').map(Number)
-  formDate.value = new Date(y, m - 1, d)
+  formDate.value = row.transaction_date
   formType.value = row.type
   formNamaBarang.value = row.nama_barang
   formHargaSatuan.value = Number(row.harga_satuan)
@@ -228,11 +229,9 @@ function openEditModal(row: any) {
   showFormDialog.value = true
 }
 
-// Mutasi Simpan (Tambah / Edit)
 const saveMutation = useMutation({
   mutationFn: async () => {
-    const dateStr = toYMD(formDate.value)
-    if (!dateStr) throw new Error('Tanggal transaksi wajib diisi')
+    if (!formDate.value) throw new Error('Tanggal transaksi wajib diisi')
     if (!formNamaBarang.value.trim()) throw new Error('Nama barang / keperluan wajib diisi')
     if (!formHargaSatuan.value || formHargaSatuan.value <= 0) {
       throw new Error('Harga satuan harus lebih dari 0')
@@ -248,7 +247,7 @@ const saveMutation = useMutation({
         : nama
 
     const payload = {
-      transaction_date: dateStr,
+      transaction_date: formDate.value,
       actor_name: 'Admin Kas TKJ',
       type: formType.value,
       source_or_destination: formattedSource,
@@ -274,355 +273,495 @@ const saveMutation = useMutation({
     }
   },
   onSuccess: (resData) => {
-    toast.add({
-      severity: 'success',
-      summary: 'Berhasil',
-      detail: resData?.message || 'Data kas berhasil disimpan',
-      life: 3000,
-    })
     showFormDialog.value = false
+    showToast('success', resData?.message || 'Data kas berhasil disimpan')
     queryClient.invalidateQueries({ queryKey: ['transactions'] })
   },
   onError: (err: any) => {
-    toast.add({
-      severity: 'error',
-      summary: 'Gagal Menyimpan',
-      detail: err.message || 'Terjadi kesalahan pada server',
-      life: 4000,
-    })
+    showToast('error', err.message || 'Terjadi kesalahan pada server')
   },
 })
+
+function handleExcelSuccess(msg: string) {
+  showToast('success', msg)
+  refetch()
+}
 </script>
 
 <template>
-  <div class="space-y-6">
-    <!-- Baris Header & Tombol Aksi -->
-    <div class="flex flex-wrap items-center justify-between gap-4">
+  <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
+    <!-- Toast Notification -->
+    <Teleport to="body">
+      <div
+        v-if="toastState.show"
+        class="fixed bottom-5 right-5 z-50 flex items-center gap-3 px-4 py-3 rounded-xl shadow-lg border text-sm font-medium transition-all"
+        :class="
+          toastState.type === 'success'
+            ? 'bg-emerald-900 text-white border-emerald-700'
+            : 'bg-rose-900 text-white border-rose-700'
+        "
+      >
+        <span>{{ toastState.message }}</span>
+        <button
+          type="button"
+          class="text-white/70 hover:text-white cursor-pointer"
+          @click="toastState.show = false"
+        >
+          ✕
+        </button>
+      </div>
+    </Teleport>
+
+    <!-- Header Judul & Tombol Aksi -->
+    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
       <div>
-        <h1 class="text-xl font-bold text-slate-800">Rekapan Keuangan Kas TKJ</h1>
-        <p class="text-sm text-slate-500">
+        <h1 class="text-2xl font-bold text-slate-900 tracking-tight">
+          Rekapan Keuangan Kas TKJ
+        </h1>
+        <p class="text-sm text-slate-500 mt-1">
           Buku kas pemasukan, pengeluaran, dan mutasi saldo berantai jurusan TKJ
         </p>
       </div>
 
-      <div class="flex flex-wrap items-center gap-2">
-        <Button
-          label="Export Excel"
-          icon="pi pi-download"
-          severity="secondary"
-          outlined
-          size="small"
+      <div class="flex flex-wrap items-center gap-2.5">
+        <button
+          type="button"
           :disabled="filteredTransactions.length === 0"
+          class="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed shadow-2xs transition cursor-pointer"
           @click="exportToExcel"
-        />
-        <Button
+        >
+          <svg class="w-4 h-4 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+          </svg>
+          Export Excel
+        </button>
+
+        <button
           v-if="isAdminOrAbove"
-          label="Import / Template Excel"
-          icon="pi pi-file-excel"
-          severity="secondary"
-          outlined
-          size="small"
+          type="button"
+          class="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 shadow-2xs transition cursor-pointer"
           @click="showExcelDialog = true"
-        />
-        <Button
+        >
+          <svg class="w-4 h-4 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+          </svg>
+          Import / Template Excel
+        </button>
+
+        <button
           v-if="isAdminOrAbove"
-          label="Tambah Transaksi"
-          icon="pi pi-plus"
-          size="small"
+          type="button"
+          class="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 shadow-xs transition cursor-pointer"
           @click="openAddModal"
-        />
+        >
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
+          </svg>
+          Tambah Transaksi
+        </button>
       </div>
     </div>
 
     <!-- Kartu Ringkasan Saldo -->
-    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-      <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
-        <p class="text-xs font-medium text-slate-500 uppercase tracking-wider">
-          Saldo Kas Akhir Saat Ini
-        </p>
-        <p class="text-2xl font-bold text-slate-800 mt-2">
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-5">
+      <div class="bg-white p-6 rounded-2xl border border-slate-200/90 shadow-2xs">
+        <div class="flex items-center justify-between">
+          <p class="text-xs font-semibold text-slate-500 uppercase tracking-wider">
+            Saldo Kas Akhir Saat Ini
+          </p>
+          <span class="p-2 rounded-lg bg-slate-100 text-slate-600">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z" />
+            </svg>
+          </span>
+        </div>
+        <p class="text-2xl sm:text-3xl font-bold text-slate-900 mt-3">
           {{ formatRupiah(latestBalance) }}
         </p>
       </div>
 
-      <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
-        <p class="text-xs font-medium text-slate-500 uppercase tracking-wider">
-          Total Pemasukan (Periode Tampil)
-        </p>
-        <p class="text-2xl font-bold text-emerald-600 mt-2">
+      <div class="bg-white p-6 rounded-2xl border border-slate-200/90 shadow-2xs">
+        <div class="flex items-center justify-between">
+          <p class="text-xs font-semibold text-slate-500 uppercase tracking-wider">
+            Total Pemasukan (Periode Tampil)
+          </p>
+          <span class="p-2 rounded-lg bg-emerald-50 text-emerald-600">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 11l5-5m0 0l5 5m-5-5v12" />
+            </svg>
+          </span>
+        </div>
+        <p class="text-2xl sm:text-3xl font-bold text-emerald-600 mt-3">
           + {{ formatRupiah(totalIncome) }}
         </p>
       </div>
 
-      <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
-        <p class="text-xs font-medium text-slate-500 uppercase tracking-wider">
-          Total Pengeluaran (Periode Tampil)
-        </p>
-        <p class="text-2xl font-bold text-rose-600 mt-2">
+      <div class="bg-white p-6 rounded-2xl border border-slate-200/90 shadow-2xs">
+        <div class="flex items-center justify-between">
+          <p class="text-xs font-semibold text-slate-500 uppercase tracking-wider">
+            Total Pengeluaran (Periode Tampil)
+          </p>
+          <span class="p-2 rounded-lg bg-rose-50 text-rose-600">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 13l-5 5m0 0l-5-5m5 5V6" />
+            </svg>
+          </span>
+        </div>
+        <p class="text-2xl sm:text-3xl font-bold text-rose-600 mt-3">
           - {{ formatRupiah(totalExpense) }}
         </p>
       </div>
     </div>
 
     <!-- Baris Filter Tanggal & Pencarian -->
-    <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
-      <div class="flex flex-wrap items-end gap-4">
-        <div class="flex flex-col gap-1.5">
-          <label class="text-xs font-medium text-slate-600">Dari Tanggal</label>
-          <DatePicker
+    <div class="bg-white p-5 rounded-2xl border border-slate-200/90 shadow-2xs">
+      <div class="grid grid-cols-1 sm:grid-cols-12 gap-4 items-end">
+        <div class="sm:col-span-3 flex flex-col gap-1.5">
+          <label class="text-xs font-semibold text-slate-600">Dari Tanggal</label>
+          <input
             v-model="startDate"
-            dateFormat="dd/mm/yy"
-            placeholder="Pilih tanggal"
-            showIcon
-            size="small"
+            type="date"
+            class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+            @change="currentPage = 1"
           />
         </div>
 
-        <div class="flex flex-col gap-1.5">
-          <label class="text-xs font-medium text-slate-600">Sampai Tanggal</label>
-          <DatePicker
+        <div class="sm:col-span-3 flex flex-col gap-1.5">
+          <label class="text-xs font-semibold text-slate-600">Sampai Tanggal</label>
+          <input
             v-model="endDate"
-            dateFormat="dd/mm/yy"
-            placeholder="Pilih tanggal"
-            showIcon
-            size="small"
+            type="date"
+            class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+            @change="currentPage = 1"
           />
         </div>
 
-        <div class="flex flex-col gap-1.5 flex-1 min-w-[220px]">
-          <label class="text-xs font-medium text-slate-600">Cari Nama Barang / Keterangan</label>
-          <InputText
-            v-model="searchQuery"
-            placeholder="Ketik nama barang atau catatan..."
-            size="small"
-            class="w-full"
-          />
+        <div class="sm:col-span-5 flex flex-col gap-1.5">
+          <label class="text-xs font-semibold text-slate-600">Cari Nama Barang / Keterangan</label>
+          <div class="relative">
+            <input
+              v-model="searchQuery"
+              type="text"
+              placeholder="Ketik nama barang atau catatan..."
+              class="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+              @input="currentPage = 1"
+            />
+            <svg class="w-4 h-4 text-slate-400 absolute left-3 top-2.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+            </svg>
+          </div>
         </div>
 
-        <Button
-          label="Reset"
-          icon="pi pi-times"
-          severity="secondary"
-          text
-          size="small"
-          @click="resetFilters"
-        />
+        <div class="sm:col-span-1 flex justify-end">
+          <button
+            type="button"
+            class="w-full sm:w-auto px-3.5 py-2 rounded-lg text-sm font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition cursor-pointer"
+            @click="resetFilters"
+          >
+            Reset
+          </button>
+        </div>
       </div>
     </div>
 
-    <!-- Tabel Utama Sesuai Struktur Kolom Excel -->
-    <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-      <DataTable
-        :value="filteredTransactions"
-        :loading="isLoading"
-        paginator
-        :rows="15"
-        :rowsPerPageOptions="[15, 30, 50, 100]"
-        responsiveLayout="scroll"
-        stripedRows
-        class="text-sm"
-      >
-        <template #empty>
-          <div class="py-10 text-center text-slate-500">
-            Belum ada catatan transaksi kas jurusan TKJ.
-          </div>
-        </template>
+    <!-- Tabel Utama Sesuai Struktur Excel -->
+    <div class="bg-white rounded-2xl border border-slate-200/90 shadow-2xs overflow-hidden">
+      <div class="overflow-x-auto">
+        <table class="w-full text-left border-collapse text-sm">
+          <thead>
+            <tr class="bg-slate-800 text-white text-xs uppercase tracking-wider">
+              <th class="px-4 py-3.5 font-semibold w-14">No</th>
+              <th class="px-4 py-3.5 font-semibold whitespace-nowrap">Tanggal</th>
+              <th class="px-4 py-3.5 font-semibold min-w-52">Nama Barang</th>
+              <th class="px-4 py-3.5 font-semibold text-right whitespace-nowrap">Harga Satuan</th>
+              <th class="px-4 py-3.5 font-semibold text-center w-16">Jml</th>
+              <th class="px-4 py-3.5 font-semibold text-right whitespace-nowrap">Total Harga</th>
+              <th class="px-4 py-3.5 font-semibold text-center w-28">Jenis</th>
+              <th class="px-4 py-3.5 font-semibold text-right whitespace-nowrap">Saldo</th>
+              <th v-if="isAdminOrAbove" class="px-4 py-3.5 font-semibold text-center w-20">Aksi</th>
+            </tr>
+          </thead>
 
-        <!-- 1. No -->
-        <Column header="No" style="width: 65px">
-          <template #body="slotProps">
-            <span class="font-medium text-slate-500">{{ slotProps.index + 1 }}</span>
-          </template>
-        </Column>
+          <tbody class="divide-y divide-slate-200">
+            <!-- Loading State -->
+            <tr v-if="isLoading">
+              <td :colspan="isAdminOrAbove ? 9 : 8" class="px-4 py-12 text-center text-slate-500">
+                Memuat data rekapan kas...
+              </td>
+            </tr>
 
-        <!-- 2. Tanggal -->
-        <Column header="Tanggal" style="min-width: 130px">
-          <template #body="{ data }">
-            <span class="text-slate-700">{{ formatDate(data.transaction_date) }}</span>
-          </template>
-        </Column>
+            <!-- Empty State -->
+            <tr v-else-if="paginatedTransactions.length === 0">
+              <td :colspan="isAdminOrAbove ? 9 : 8" class="px-4 py-12 text-center text-slate-500">
+                Belum ada catatan transaksi kas jurusan TKJ.
+              </td>
+            </tr>
 
-        <!-- 3. Nama Barang -->
-        <Column field="nama_barang" header="Nama Barang" style="min-width: 230px">
-          <template #body="{ data }">
-            <div class="font-medium text-slate-800">{{ data.nama_barang }}</div>
-            <div v-if="data.notes" class="text-xs text-slate-400 mt-0.5">
-              Catatan: {{ data.notes }}
-            </div>
-          </template>
-        </Column>
-
-        <!-- 4. Harga Satuan -->
-        <Column header="Harga Satuan" style="min-width: 140px">
-          <template #body="{ data }">
-            <span class="text-slate-600">{{ formatRupiah(data.harga_satuan) }}</span>
-          </template>
-        </Column>
-
-        <!-- 5. Jml -->
-        <Column field="jml" header="Jml" style="width: 80px">
-          <template #body="{ data }">
-            <span class="text-slate-700 font-medium">{{ data.jml }}</span>
-          </template>
-        </Column>
-
-        <!-- 6. Total Harga -->
-        <Column header="Total Harga" style="min-width: 150px">
-          <template #body="{ data }">
-            <span
-              :class="
-                data.type === 'IN'
-                  ? 'font-semibold text-emerald-600'
-                  : 'font-semibold text-rose-600'
-              "
+            <!-- Baris Data -->
+            <tr
+              v-else
+              v-for="row in paginatedTransactions"
+              :key="row.id"
+              class="hover:bg-slate-50/90 transition-colors"
             >
-              {{ formatRupiah(data.amount) }}
-            </span>
-          </template>
-        </Column>
+              <td class="px-4 py-3 text-slate-500 font-medium">{{ row.row_no }}</td>
+              <td class="px-4 py-3 text-slate-700 whitespace-nowrap">
+                {{ formatDate(row.transaction_date) }}
+              </td>
+              <td class="px-4 py-3">
+                <div class="font-medium text-slate-800">{{ row.nama_barang }}</div>
+                <div v-if="row.notes" class="text-xs text-slate-400 mt-0.5">
+                  Catatan: {{ row.notes }}
+                </div>
+              </td>
+              <td class="px-4 py-3 text-slate-600 text-right whitespace-nowrap">
+                {{ formatRupiah(row.harga_satuan) }}
+              </td>
+              <td class="px-4 py-3 text-slate-700 text-center font-medium">
+                {{ row.jml }}
+              </td>
+              <td
+                class="px-4 py-3 font-semibold text-right whitespace-nowrap"
+                :class="row.type === 'IN' ? 'text-emerald-600' : 'text-rose-600'"
+              >
+                {{ formatRupiah(row.amount) }}
+              </td>
+              <td class="px-4 py-3 text-center">
+                <span
+                  class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold"
+                  :class="
+                    row.type === 'IN'
+                      ? 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/20'
+                      : 'bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-600/20'
+                  "
+                >
+                  {{ row.type === 'IN' ? 'Pemasukan' : 'Pengeluaran' }}
+                </span>
+              </td>
+              <td class="px-4 py-3 font-bold text-slate-900 text-right whitespace-nowrap">
+                {{ formatRupiah(row.saldo) }}
+              </td>
+              <td v-if="isAdminOrAbove" class="px-4 py-3 text-center">
+                <button
+                  type="button"
+                  title="Edit Transaksi"
+                  class="p-1.5 text-slate-500 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg transition cursor-pointer"
+                  @click="openEditModal(row)"
+                >
+                  <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
+                  </svg>
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
 
-        <!-- 7. Jenis -->
-        <Column header="Jenis" style="width: 120px">
-          <template #body="{ data }">
-            <Tag
-              :value="data.type === 'IN' ? 'Pemasukan' : 'Pengeluaran'"
-              :severity="data.type === 'IN' ? 'success' : 'danger'"
-            />
-          </template>
-        </Column>
+      <!-- Paginator Footer -->
+      <div
+        v-if="filteredTransactions.length > 0"
+        class="px-5 py-3.5 border-t border-slate-200 bg-slate-50/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm text-slate-600"
+      >
+        <div class="flex items-center gap-2">
+          <span>Menampilkan</span>
+          <select
+            v-model.number="pageSize"
+            class="px-2 py-1 rounded-md border border-slate-300 bg-white text-slate-700 text-xs focus:outline-none"
+            @change="currentPage = 1"
+          >
+            <option :value="15">15</option>
+            <option :value="30">30</option>
+            <option :value="50">50</option>
+            <option :value="100">100</option>
+          </select>
+          <span>dari <strong>{{ filteredTransactions.length }}</strong> transaksi</span>
+        </div>
 
-        <!-- 8. Saldo -->
-        <!-- 8. Saldo -->
-        <Column header="Saldo" style="min-width: 150px">
-          <template #body="{ data }">
-            <span class="font-bold text-slate-900">
-              {{ formatRupiah(data.balance_after ?? data.current_balance ?? 0) }}
-            </span>
-          </template>
-        </Column>
-
-        <!-- Aksi Edit (Admin & Super Admin) -->
-        <Column v-if="isAdminOrAbove" header="Aksi" style="width: 80px" alignFrozen="right" frozen>
-          <template #body="{ data }">
-            <Button
-              icon="pi pi-pencil"
-              severity="secondary"
-              text
-              rounded
-              size="small"
-              @click="openEditModal(data)"
-            />
-          </template>
-        </Column>
-      </DataTable>
+        <div class="flex items-center gap-1.5">
+          <button
+            type="button"
+            :disabled="currentPage <= 1"
+            class="px-2.5 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+            @click="currentPage = 1"
+          >
+            «
+          </button>
+          <button
+            type="button"
+            :disabled="currentPage <= 1"
+            class="px-2.5 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+            @click="currentPage--"
+          >
+            ‹
+          </button>
+          <span class="px-3 py-1 text-xs font-semibold text-slate-700">
+            Halaman {{ currentPage }} / {{ totalPages }}
+          </span>
+          <button
+            type="button"
+            :disabled="currentPage >= totalPages"
+            class="px-2.5 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+            @click="currentPage++"
+          >
+            ›
+          </button>
+          <button
+            type="button"
+            :disabled="currentPage >= totalPages"
+            class="px-2.5 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+            @click="currentPage = totalPages"
+          >
+            »
+          </button>
+        </div>
+      </div>
     </div>
 
-    <!-- Modal Tambah / Edit Transaksi Sesuai Struktur Excel -->
-    <Dialog
-      v-model:visible="showFormDialog"
-      modal
-      :header="editingId !== null ? 'Edit Transaksi Kas' : 'Tambah Transaksi Baru'"
-      :style="{ width: '95vw', maxWidth: '500px' }"
-    >
-      <form class="space-y-4 pt-1" @submit.prevent="saveMutation.mutate()">
-        <div class="flex flex-col gap-1.5">
-          <label class="text-sm font-medium text-slate-700">Jenis Transaksi</label>
-          <SelectButton
-            v-model="formType"
-            :options="typeOptions"
-            optionLabel="label"
-            optionValue="value"
-            :allowEmpty="false"
-            class="w-full"
-          />
-        </div>
-
-        <div class="flex flex-col gap-1.5">
-          <label class="text-sm font-medium text-slate-700">Tanggal</label>
-          <DatePicker
-            v-model="formDate"
-            dateFormat="dd/mm/yy"
-            showIcon
-            class="w-full"
-          />
-        </div>
-
-        <div class="flex flex-col gap-1.5">
-          <label class="text-sm font-medium text-slate-700">Nama Barang</label>
-          <InputText
-            v-model="formNamaBarang"
-            placeholder="Misal: Voucher Android / Belanja DVD / Print Modul"
-            required
-          />
-        </div>
-
-        <div class="grid grid-cols-2 gap-3">
-          <div class="flex flex-col gap-1.5">
-            <label class="text-sm font-medium text-slate-700">Harga Satuan (Rp)</label>
-            <InputNumber
-              v-model="formHargaSatuan"
-              mode="currency"
-              currency="IDR"
-              locale="id-ID"
-              :minFractionDigits="0"
-              placeholder="Rp 0"
-              class="w-full"
-            />
+    <!-- Modal Tambah / Edit Transaksi (Tailwind Murni) -->
+    <Teleport to="body">
+      <div
+        v-if="showFormDialog"
+        class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4"
+        @click.self="showFormDialog = false"
+      >
+        <div class="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-lg overflow-hidden">
+          <div class="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+            <h3 class="text-lg font-bold text-slate-800">
+              {{ editingId !== null ? 'Edit Transaksi Kas' : 'Tambah Transaksi Baru' }}
+            </h3>
+            <button
+              type="button"
+              class="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg cursor-pointer"
+              @click="showFormDialog = false"
+            >
+              ✕
+            </button>
           </div>
 
-          <div class="flex flex-col gap-1.5">
-            <label class="text-sm font-medium text-slate-700">Jml (Jumlah)</label>
-            <InputNumber
-              v-model="formJml"
-              :min="1"
-              showButtons
-              class="w-full"
-            />
-          </div>
-        </div>
+          <form class="p-6 space-y-4" @submit.prevent="saveMutation.mutate()">
+            <!-- Toggle Pemasukan / Pengeluaran -->
+            <div class="flex flex-col gap-1.5">
+              <label class="text-sm font-semibold text-slate-700">Jenis Transaksi</label>
+              <div class="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-xl">
+                <button
+                  type="button"
+                  class="py-2 rounded-lg text-sm font-semibold transition cursor-pointer"
+                  :class="
+                    formType === 'IN'
+                      ? 'bg-emerald-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  "
+                  @click="formType = 'IN'"
+                >
+                  Pemasukan (Masuk)
+                </button>
+                <button
+                  type="button"
+                  class="py-2 rounded-lg text-sm font-semibold transition cursor-pointer"
+                  :class="
+                    formType === 'OUT'
+                      ? 'bg-rose-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  "
+                  @click="formType = 'OUT'"
+                >
+                  Pengeluaran (Keluar)
+                </button>
+              </div>
+            </div>
 
-        <div class="p-3 bg-slate-50 rounded-lg border border-slate-200 flex items-center justify-between">
-          <span class="text-sm font-medium text-slate-600">Total Harga Otomatis:</span>
-          <span
-            class="text-base font-bold"
-            :class="formType === 'IN' ? 'text-emerald-600' : 'text-rose-600'"
-          >
-            {{ formatRupiah(formTotalHarga) }}
-          </span>
-        </div>
+            <div class="flex flex-col gap-1.5">
+              <label class="text-sm font-semibold text-slate-700">Tanggal</label>
+              <input
+                v-model="formDate"
+                type="date"
+                required
+                class="w-full px-3.5 py-2 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+              />
+            </div>
 
-        <div class="flex flex-col gap-1.5">
-          <label class="text-sm font-medium text-slate-700">Catatan Tambahan (Opsional)</label>
-          <Textarea
-            v-model="formNotes"
-            rows="2"
-            placeholder="Keterangan detail jika diperlukan..."
-            autoResize
-          />
-        </div>
+            <div class="flex flex-col gap-1.5">
+              <label class="text-sm font-semibold text-slate-700">Nama Barang</label>
+              <input
+                v-model="formNamaBarang"
+                type="text"
+                placeholder="Misal: Voucher Android / Belanja DVD / Print Modul"
+                required
+                class="w-full px-3.5 py-2 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+              />
+            </div>
 
-        <div class="flex justify-end gap-2 pt-3 border-t border-slate-100">
-          <Button
-            type="button"
-            label="Batal"
-            severity="secondary"
-            text
-            @click="showFormDialog = false"
-          />
-          <Button
-            type="submit"
-            :label="editingId !== null ? 'Simpan Perubahan' : 'Simpan Transaksi'"
-            icon="pi pi-check"
-            :loading="saveMutation.isPending.value"
-          />
-        </div>
-      </form>
-    </Dialog>
+            <div class="grid grid-cols-2 gap-3">
+              <div class="flex flex-col gap-1.5">
+                <label class="text-sm font-semibold text-slate-700">Harga Satuan (Rp)</label>
+                <input
+                  v-model.number="formHargaSatuan"
+                  type="number"
+                  min="1"
+                  placeholder="0"
+                  required
+                  class="w-full px-3.5 py-2 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                />
+              </div>
 
-    <!-- Dialog Template & Import Excel -->
+              <div class="flex flex-col gap-1.5">
+                <label class="text-sm font-semibold text-slate-700">Jml (Jumlah)</label>
+                <input
+                  v-model.number="formJml"
+                  type="number"
+                  min="1"
+                  required
+                  class="w-full px-3.5 py-2 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                />
+              </div>
+            </div>
+
+            <div class="p-3.5 bg-slate-50 rounded-xl border border-slate-200 flex items-center justify-between">
+              <span class="text-sm font-medium text-slate-600">Total Harga Otomatis:</span>
+              <span
+                class="text-base font-bold"
+                :class="formType === 'IN' ? 'text-emerald-600' : 'text-rose-600'"
+              >
+                {{ formatRupiah(formTotalHarga) }}
+              </span>
+            </div>
+
+            <div class="flex flex-col gap-1.5">
+              <label class="text-sm font-semibold text-slate-700">Catatan Tambahan (Opsional)</label>
+              <textarea
+                v-model="formNotes"
+                rows="2"
+                placeholder="Keterangan detail jika diperlukan..."
+                class="w-full px-3.5 py-2 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+              ></textarea>
+            </div>
+
+            <div class="flex justify-end gap-2.5 pt-3 border-t border-slate-200">
+              <button
+                type="button"
+                class="px-4 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100 transition cursor-pointer"
+                @click="showFormDialog = false"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                :disabled="saveMutation.isPending.value"
+                class="px-5 py-2 rounded-lg text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 shadow-xs transition cursor-pointer"
+              >
+                {{ saveMutation.isPending.value ? 'Menyimpan...' : editingId !== null ? 'Simpan Perubahan' : 'Simpan Transaksi' }}
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- Dialog Import & Template Excel -->
     <ExcelImportDialog
       v-model:visible="showExcelDialog"
-      @success="refetch()"
+      @success="handleExcelSuccess"
     />
   </div>
 </template>

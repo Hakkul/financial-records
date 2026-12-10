@@ -14,7 +14,12 @@ export const isAuthReady = ref(false)
 export const isSuperAdmin = computed(() => currentUser.value?.role === 'super_admin')
 export const isAdminOrAbove = computed(
   () => currentUser.value?.role === 'admin' || currentUser.value?.role === 'super_admin'
+
 )
+
+export function setSession(token: string) {
+  localStorage.setItem('access_token', token)
+}
 
 export async function fetchCurrentUser() {
   const token = localStorage.getItem('access_token')
