@@ -1,206 +1,628 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
-import { useQuery, useQueryClient } from '@tanstack/vue-query'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/vue-query'
+import * as XLSX from 'xlsx'
 import DataTable from 'primevue/datatable'
 import Column from 'primevue/column'
 import Button from 'primevue/button'
-import Tag from 'primevue/tag'
+import Dialog from 'primevue/dialog'
 import InputText from 'primevue/inputtext'
+import InputNumber from 'primevue/inputnumber'
+import DatePicker from 'primevue/datepicker'
+import SelectButton from 'primevue/selectbutton'
+import Tag from 'primevue/tag'
+import Textarea from 'primevue/textarea'
+import { useToast } from 'primevue/usetoast'
 import { api } from '../lib/api'
 import { isAdminOrAbove } from '../lib/auth'
 import { formatRupiah, formatDate } from '../lib/format'
-import TransactionModal from '../components/TransactionModal.vue'
-import ExcelUploadModal from '../components/ExcelUploadModal.vue'
+import ExcelImportDialog from '../components/ExcelImportDialog.vue'
 
+type TransactionRow = {
+  id: number
+  transaction_date: string
+  actor_name: string
+  type: 'IN' | 'OUT'
+  source_or_destination: string
+  previous_balance: number
+  amount: number
+  current_balance: number
+  notes: string | null
+  recorder?: { full_name: string; email: string } | null
+  updater?: { full_name: string; email: string } | null
+}
+
+const toast = useToast()
 const queryClient = useQueryClient()
-const startDate = ref('')
-const endDate = ref('')
+
+// Filter state (kosong secara default agar seluruh buku kas tampil berurutan dari awal)
+const startDate = ref<Date | null>(null)
+const endDate = ref<Date | null>(null)
 const searchQuery = ref('')
 
-const showTxModal = ref(false)
-const showExcelModal = ref(false)
-const selectedEditTx = ref<any | null>(null)
+// Dialog state
+const showExcelDialog = ref(false)
+const showFormDialog = ref(false)
+const editingId = ref<number | null>(null)
 
-const { data: transactions, isLoading } = useQuery({
+// Form state sesuai struktur Excel (Tanggal, Nama Barang, Harga Satuan, Jml, Total Harga, Jenis)
+const formDate = ref<Date>(new Date())
+const formType = ref<'IN' | 'OUT'>('IN')
+const formNamaBarang = ref('')
+const formHargaSatuan = ref<number | null>(null)
+const formJml = ref<number>(1)
+const formNotes = ref('')
+
+const formTotalHarga = computed(() => {
+  const harga = Number(formHargaSatuan.value) || 0
+  const jml = Number(formJml.value) || 1
+  return harga * jml
+})
+
+const typeOptions = [
+  { label: 'Pemasukan (Masuk)', value: 'IN' },
+  { label: 'Pengeluaran (Keluar)', value: 'OUT' },
+]
+
+function toYMD(d: Date | null): string | undefined {
+  if (!d) return undefined
+  const yyyy = d.getFullYear()
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  return `${yyyy}-${mm}-${dd}`
+}
+
+// Ekstrak Nama Barang, Harga Satuan, dan Jml dari string tersimpan (misal: "Voucher Android (2 x Rp 1.500)")
+function parseItemDetail(row: TransactionRow) {
+  const raw = row.source_or_destination || ''
+  const match = raw.match(/^(.*?)\s*\((\d+)\s*x\s*Rp\s*([\d.,]+)\)$/i)
+
+  if (match) {
+    const namaBarang = match[1].trim()
+    const jml = Number(match[2]) || 1
+    const hargaSatuan = Number(match[3].replace(/\./g, '').replace(/,/g, '.')) || 0
+    return {
+      nama_barang: namaBarang,
+      harga_satuan: hargaSatuan,
+      jml,
+    }
+  }
+
+  return {
+    nama_barang: raw,
+    harga_satuan: Number(row.amount) || 0,
+    jml: 1,
+  }
+}
+
+// Fetch data transaksi
+const {
+  data: transactions,
+  isLoading,
+  refetch,
+} = useQuery({
   queryKey: ['transactions', startDate, endDate],
   queryFn: async () => {
     const res = await api.api.transactions.$get({
       query: {
-        start_date: startDate.value || undefined,
-        end_date: endDate.value || undefined,
+        start_date: toYMD(startDate.value),
+        end_date: toYMD(endDate.value),
       },
     })
-    if (!res.ok) throw new Error('Gagal memuat data transaksi')
-    const json = await res.json() as {data: any []}
-    return json.data as any[]
+    if (!res.ok) {
+      throw new Error('Gagal memuat data transaksi kas')
+    }
+    const json = (await res.json()) as { data: TransactionRow[] }
+    return json.data || []
   },
 })
 
-const filteredTransactions = computed(() => {
+// Gabungkan data dengan hasil parsing kolom Excel
+const mappedTransactions = computed(() => {
   const list = transactions.value || []
-  if (!searchQuery.value.trim()) return list
-  const q = searchQuery.value.toLowerCase()
-  return list.filter(
-    (t) =>
-      t.actor_name?.toLowerCase().includes(q) ||
-      t.source_or_destination?.toLowerCase().includes(q) ||
-      t.recorder?.full_name?.toLowerCase().includes(q)
+  return list.map((item) => {
+    const parsed = parseItemDetail(item)
+    return {
+      ...item,
+      nama_barang: parsed.nama_barang,
+      harga_satuan: parsed.harga_satuan,
+      jml: parsed.jml,
+    }
+  })
+})
+
+// Filter pencarian lokal
+const filteredTransactions = computed(() => {
+  const q = searchQuery.value.trim().toLowerCase()
+  if (!q) return mappedTransactions.value
+
+  return mappedTransactions.value.filter(
+    (item) =>
+      item.nama_barang.toLowerCase().includes(q) ||
+      item.source_or_destination.toLowerCase().includes(q) ||
+      (item.notes && item.notes.toLowerCase().includes(q))
   )
 })
 
-const summary = computed(() => {
+// Ringkasan saldo & total pemasukan/pengeluaran
+// Ringkasan saldo & total pemasukan/pengeluaran
+const latestBalance = computed(() => {
   const list = transactions.value || []
-  const totalIn = list.filter((t) => t.type === 'IN').reduce((acc, t) => acc + Number(t.amount), 0)
-  const totalOut = list.filter((t) => t.type === 'OUT').reduce((acc, t) => acc + Number(t.amount), 0)
-  // Karena order DESC, baris pertama adalah transaksi terbaru (saldo akhir terkini)
-  const latestBalance = list.length > 0 ? Number(list[0].closing_balance) : 0
-  return { totalIn, totalOut, latestBalance }
+  if (list.length === 0) return 0
+  const lastRow = list[list.length - 1] as any
+  return Number(lastRow.balance_after ?? lastRow.current_balance ?? 0)
 })
 
+const totalIncome = computed(() => {
+  return filteredTransactions.value
+    .filter((item) => item.type === 'IN')
+    .reduce((sum, item) => sum + Number(item.amount || 0), 0)
+})
+
+const totalExpense = computed(() => {
+  return filteredTransactions.value
+    .filter((item) => item.type === 'OUT')
+    .reduce((sum, item) => sum + Number(item.amount || 0), 0)
+})
+
+function resetFilters() {
+  startDate.value = null
+  endDate.value = null
+  searchQuery.value = ''
+}
+
+// Export rekapan saat ini ke file Excel dengan struktur kolom yang sama
+function exportToExcel() {
+  if (filteredTransactions.value.length === 0) return
+
+  const exportRows = filteredTransactions.value.map((item, idx) => ({
+    No: idx + 1,
+    Tanggal: item.transaction_date,
+    'Nama Barang': item.nama_barang,
+    'Harga Satuan': item.harga_satuan,
+    Jml: item.jml,
+    'Total Harga': item.amount,
+    Jenis: item.type === 'IN' ? 'Pemasukan' : 'Pengeluaran',
+    Saldo: Number((item as any).balance_after ?? item.current_balance ?? 0),
+  }))
+
+  const worksheet = XLSX.utils.json_to_sheet(exportRows)
+  worksheet['!cols'] = [
+    { wch: 6 },
+    { wch: 14 },
+    { wch: 35 },
+    { wch: 16 },
+    { wch: 8 },
+    { wch: 16 },
+    { wch: 14 },
+    { wch: 16 },
+  ]
+
+  const workbook = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'Rekapan Kas TKJ')
+  XLSX.writeFile(workbook, `Rekapan_Kas_TKJ_${toYMD(new Date())}.xlsx`)
+}
+
+// Buka modal Tambah Transaksi
 function openAddModal() {
-  selectedEditTx.value = null
-  showTxModal.value = true
+  editingId.value = null
+  formDate.value = new Date()
+  formType.value = 'IN'
+  formNamaBarang.value = ''
+  formHargaSatuan.value = null
+  formJml.value = 1
+  formNotes.value = ''
+  showFormDialog.value = true
 }
 
+// Buka modal Edit Transaksi
 function openEditModal(row: any) {
-  selectedEditTx.value = row
-  showTxModal.value = true
+  editingId.value = row.id
+  const [y, m, d] = row.transaction_date.split('-').map(Number)
+  formDate.value = new Date(y, m - 1, d)
+  formType.value = row.type
+  formNamaBarang.value = row.nama_barang
+  formHargaSatuan.value = Number(row.harga_satuan)
+  formJml.value = Number(row.jml) || 1
+  formNotes.value = row.notes || ''
+  showFormDialog.value = true
 }
 
-function refreshData() {
-  queryClient.invalidateQueries({ queryKey: ['transactions'] })
-}
+// Mutasi Simpan (Tambah / Edit)
+const saveMutation = useMutation({
+  mutationFn: async () => {
+    const dateStr = toYMD(formDate.value)
+    if (!dateStr) throw new Error('Tanggal transaksi wajib diisi')
+    if (!formNamaBarang.value.trim()) throw new Error('Nama barang / keperluan wajib diisi')
+    if (!formHargaSatuan.value || formHargaSatuan.value <= 0) {
+      throw new Error('Harga satuan harus lebih dari 0')
+    }
+    if (!formJml.value || formJml.value <= 0) {
+      throw new Error('Jumlah (Jml) minimal 1')
+    }
+
+    const nama = formNamaBarang.value.trim()
+    const formattedSource =
+      formJml.value > 1 || formHargaSatuan.value > 0
+        ? `${nama} (${formJml.value} x ${formatRupiah(formHargaSatuan.value)})`
+        : nama
+
+    const payload = {
+      transaction_date: dateStr,
+      actor_name: 'Admin Kas TKJ',
+      type: formType.value,
+      source_or_destination: formattedSource,
+      amount: formTotalHarga.value,
+      notes: formNotes.value.trim() || null,
+    }
+
+    if (editingId.value !== null) {
+      const res = await api.api.transactions[':id'].$put({
+        param: { id: String(editingId.value) },
+        json: payload,
+      })
+      const resData = (await res.json()) as any
+      if (!res.ok) throw new Error(resData?.error || 'Gagal memperbarui transaksi')
+      return resData
+    } else {
+      const res = await api.api.transactions.$post({
+        json: payload,
+      })
+      const resData = (await res.json()) as any
+      if (!res.ok) throw new Error(resData?.error || 'Gagal mencatat transaksi')
+      return resData
+    }
+  },
+  onSuccess: (resData) => {
+    toast.add({
+      severity: 'success',
+      summary: 'Berhasil',
+      detail: resData?.message || 'Data kas berhasil disimpan',
+      life: 3000,
+    })
+    showFormDialog.value = false
+    queryClient.invalidateQueries({ queryKey: ['transactions'] })
+  },
+  onError: (err: any) => {
+    toast.add({
+      severity: 'error',
+      summary: 'Gagal Menyimpan',
+      detail: err.message || 'Terjadi kesalahan pada server',
+      life: 4000,
+    })
+  },
+})
 </script>
 
 <template>
-  <div class="max-w-7xl mx-auto px-4 py-6 flex flex-col gap-6">
-    <!-- Kartu Ringkasan Saldo -->
-    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-      <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-xs">
-        <p class="text-sm text-slate-500">Saldo Kas Akhir Saat Ini</p>
-        <p class="text-2xl font-bold text-slate-800 mt-1">{{ formatRupiah(summary.latestBalance) }}</p>
+  <div class="space-y-6">
+    <!-- Baris Header & Tombol Aksi -->
+    <div class="flex flex-wrap items-center justify-between gap-4">
+      <div>
+        <h1 class="text-xl font-bold text-slate-800">Rekapan Keuangan Kas TKJ</h1>
+        <p class="text-sm text-slate-500">
+          Buku kas pemasukan, pengeluaran, dan mutasi saldo berantai jurusan TKJ
+        </p>
       </div>
-      <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-xs">
-        <p class="text-sm text-slate-500">Total Pemasukan (Periode Tampil)</p>
-        <p class="text-2xl font-bold text-emerald-600 mt-1">+ {{ formatRupiah(summary.totalIn) }}</p>
-      </div>
-      <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-xs">
-        <p class="text-sm text-slate-500">Total Pengeluaran (Periode Tampil)</p>
-        <p class="text-2xl font-bold text-rose-600 mt-1">- {{ formatRupiah(summary.totalOut) }}</p>
-      </div>
-    </div>
 
-    <!-- Baris Filter & Tombol Aksi Admin -->
-    <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-xs flex flex-wrap items-end justify-between gap-4">
-      <div class="flex flex-wrap items-end gap-3">
-        <div>
-          <label class="block text-xs font-medium text-slate-500 mb-1">Dari Tanggal</label>
-          <InputText v-model="startDate" type="date" size="small" />
-        </div>
-        <div>
-          <label class="block text-xs font-medium text-slate-500 mb-1">Sampai Tanggal</label>
-          <InputText v-model="endDate" type="date" size="small" />
-        </div>
-        <div>
-          <label class="block text-xs font-medium text-slate-500 mb-1">Cari Nama / Keperluan</label>
-          <InputText v-model="searchQuery" placeholder="Ketik kata kunci..." size="small" />
-        </div>
+      <div class="flex flex-wrap items-center gap-2">
         <Button
-          v-if="startDate || endDate || searchQuery"
-          label="Reset"
-          icon="pi pi-times"
-          size="small"
+          label="Export Excel"
+          icon="pi pi-download"
           severity="secondary"
-          text
-          @click="startDate = ''; endDate = ''; searchQuery = ''"
+          outlined
+          size="small"
+          :disabled="filteredTransactions.length === 0"
+          @click="exportToExcel"
+        />
+        <Button
+          v-if="isAdminOrAbove"
+          label="Import / Template Excel"
+          icon="pi pi-file-excel"
+          severity="secondary"
+          outlined
+          size="small"
+          @click="showExcelDialog = true"
+        />
+        <Button
+          v-if="isAdminOrAbove"
+          label="Tambah Transaksi"
+          icon="pi pi-plus"
+          size="small"
+          @click="openAddModal"
         />
       </div>
+    </div>
 
-      <!-- Tombol Hanya Muncul untuk Admin & Super Admin -->
-      <div v-if="isAdminOrAbove" class="flex flex-wrap gap-2">
-        <Button label="Upload Excel" icon="pi pi-file-excel" severity="secondary" outlined size="small" @click="showExcelModal = true" />
-        <Button label="Catat Transaksi" icon="pi pi-plus" size="small" @click="openAddModal" />
+    <!-- Kartu Ringkasan Saldo -->
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+        <p class="text-xs font-medium text-slate-500 uppercase tracking-wider">
+          Saldo Kas Akhir Saat Ini
+        </p>
+        <p class="text-2xl font-bold text-slate-800 mt-2">
+          {{ formatRupiah(latestBalance) }}
+        </p>
+      </div>
+
+      <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+        <p class="text-xs font-medium text-slate-500 uppercase tracking-wider">
+          Total Pemasukan (Periode Tampil)
+        </p>
+        <p class="text-2xl font-bold text-emerald-600 mt-2">
+          + {{ formatRupiah(totalIncome) }}
+        </p>
+      </div>
+
+      <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+        <p class="text-xs font-medium text-slate-500 uppercase tracking-wider">
+          Total Pengeluaran (Periode Tampil)
+        </p>
+        <p class="text-2xl font-bold text-rose-600 mt-2">
+          - {{ formatRupiah(totalExpense) }}
+        </p>
       </div>
     </div>
 
-    <!-- Tabel Rekapan Mutasi -->
-    <div class="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
+    <!-- Baris Filter Tanggal & Pencarian -->
+    <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+      <div class="flex flex-wrap items-end gap-4">
+        <div class="flex flex-col gap-1.5">
+          <label class="text-xs font-medium text-slate-600">Dari Tanggal</label>
+          <DatePicker
+            v-model="startDate"
+            dateFormat="dd/mm/yy"
+            placeholder="Pilih tanggal"
+            showIcon
+            size="small"
+          />
+        </div>
+
+        <div class="flex flex-col gap-1.5">
+          <label class="text-xs font-medium text-slate-600">Sampai Tanggal</label>
+          <DatePicker
+            v-model="endDate"
+            dateFormat="dd/mm/yy"
+            placeholder="Pilih tanggal"
+            showIcon
+            size="small"
+          />
+        </div>
+
+        <div class="flex flex-col gap-1.5 flex-1 min-w-[220px]">
+          <label class="text-xs font-medium text-slate-600">Cari Nama Barang / Keterangan</label>
+          <InputText
+            v-model="searchQuery"
+            placeholder="Ketik nama barang atau catatan..."
+            size="small"
+            class="w-full"
+          />
+        </div>
+
+        <Button
+          label="Reset"
+          icon="pi pi-times"
+          severity="secondary"
+          text
+          size="small"
+          @click="resetFilters"
+        />
+      </div>
+    </div>
+
+    <!-- Tabel Utama Sesuai Struktur Kolom Excel -->
+    <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
       <DataTable
         :value="filteredTransactions"
         :loading="isLoading"
         paginator
         :rows="15"
-        stripedRows
+        :rowsPerPageOptions="[15, 30, 50, 100]"
         responsiveLayout="scroll"
+        stripedRows
         class="text-sm"
       >
         <template #empty>
-          <div class="text-center py-8 text-slate-500">Belum ada catatan transaksi kas jurusan TKJ.</div>
+          <div class="py-10 text-center text-slate-500">
+            Belum ada catatan transaksi kas jurusan TKJ.
+          </div>
         </template>
 
-        <Column field="transaction_date" header="Tanggal" style="min-width: 120px">
-          <template #body="{ data }">{{ formatDate(data.transaction_date) }}</template>
-        </Column>
-
-        <Column field="actor_name" header="Penyetor / Pengambil" style="min-width: 150px">
-          <template #body="{ data }">
-            <span class="font-medium text-slate-800">{{ data.actor_name }}</span>
+        <!-- 1. No -->
+        <Column header="No" style="width: 65px">
+          <template #body="slotProps">
+            <span class="font-medium text-slate-500">{{ slotProps.index + 1 }}</span>
           </template>
         </Column>
 
-        <Column field="type" header="Jenis" style="min-width: 100px">
+        <!-- 2. Tanggal -->
+        <Column header="Tanggal" style="min-width: 130px">
           <template #body="{ data }">
-            <Tag :value="data.type === 'IN' ? 'MASUK' : 'KELUAR'" :severity="data.type === 'IN' ? 'success' : 'danger'" />
+            <span class="text-slate-700">{{ formatDate(data.transaction_date) }}</span>
           </template>
         </Column>
 
-        <Column field="source_or_destination" header="Sumber / Keperluan" style="min-width: 200px">
+        <!-- 3. Nama Barang -->
+        <Column field="nama_barang" header="Nama Barang" style="min-width: 230px">
           <template #body="{ data }">
-            <div>{{ data.source_or_destination }}</div>
-            <div v-if="data.notes" class="text-xs text-slate-400 mt-0.5">{{ data.notes }}</div>
+            <div class="font-medium text-slate-800">{{ data.nama_barang }}</div>
+            <div v-if="data.notes" class="text-xs text-slate-400 mt-0.5">
+              Catatan: {{ data.notes }}
+            </div>
           </template>
         </Column>
 
-        <Column field="opening_balance" header="Saldo Awal" style="min-width: 130px">
-          <template #body="{ data }">{{ formatRupiah(data.opening_balance) }}</template>
+        <!-- 4. Harga Satuan -->
+        <Column header="Harga Satuan" style="min-width: 140px">
+          <template #body="{ data }">
+            <span class="text-slate-600">{{ formatRupiah(data.harga_satuan) }}</span>
+          </template>
         </Column>
 
-        <Column field="amount" header="Nominal" style="min-width: 130px">
+        <!-- 5. Jml -->
+        <Column field="jml" header="Jml" style="width: 80px">
           <template #body="{ data }">
-            <span :class="data.type === 'IN' ? 'text-emerald-600 font-semibold' : 'text-rose-600 font-semibold'">
-              {{ data.type === 'IN' ? '+' : '-' }} {{ formatRupiah(data.amount) }}
+            <span class="text-slate-700 font-medium">{{ data.jml }}</span>
+          </template>
+        </Column>
+
+        <!-- 6. Total Harga -->
+        <Column header="Total Harga" style="min-width: 150px">
+          <template #body="{ data }">
+            <span
+              :class="
+                data.type === 'IN'
+                  ? 'font-semibold text-emerald-600'
+                  : 'font-semibold text-rose-600'
+              "
+            >
+              {{ formatRupiah(data.amount) }}
             </span>
           </template>
         </Column>
 
-        <Column field="closing_balance" header="Saldo Akhir" style="min-width: 140px">
+        <!-- 7. Jenis -->
+        <Column header="Jenis" style="width: 120px">
           <template #body="{ data }">
-            <span class="font-bold text-slate-800">{{ formatRupiah(data.closing_balance) }}</span>
+            <Tag
+              :value="data.type === 'IN' ? 'Pemasukan' : 'Pengeluaran'"
+              :severity="data.type === 'IN' ? 'success' : 'danger'"
+            />
           </template>
         </Column>
 
-        <!-- Kolom Audit Log (Tampil penuh untuk Admin & Super Admin) -->
-        <Column v-if="isAdminOrAbove" header="Diinput Oleh" style="min-width: 150px">
+        <!-- 8. Saldo -->
+        <!-- 8. Saldo -->
+        <Column header="Saldo" style="min-width: 150px">
           <template #body="{ data }">
-            <div class="text-xs text-slate-600">
-              <i class="pi pi-user text-[10px] mr-1"></i>{{ data.recorder?.full_name || '-' }}
-            </div>
-            <div v-if="data.updater" class="text-[11px] text-amber-600 mt-0.5">
-              Diedit: {{ data.updater.full_name }}
-            </div>
+            <span class="font-bold text-slate-900">
+              {{ formatRupiah(data.balance_after ?? data.current_balance ?? 0) }}
+            </span>
           </template>
         </Column>
 
-        <!-- Kolom Edit (Khusus Admin & Super Admin) -->
-        <Column v-if="isAdminOrAbove" header="Aksi" style="width: 80px">
+        <!-- Aksi Edit (Admin & Super Admin) -->
+        <Column v-if="isAdminOrAbove" header="Aksi" style="width: 80px" alignFrozen="right" frozen>
           <template #body="{ data }">
-            <Button icon="pi pi-pencil" text rounded size="small" severity="secondary" @click="openEditModal(data)" />
+            <Button
+              icon="pi pi-pencil"
+              severity="secondary"
+              text
+              rounded
+              size="small"
+              @click="openEditModal(data)"
+            />
           </template>
         </Column>
       </DataTable>
     </div>
 
-    <TransactionModal v-model:visible="showTxModal" :editData="selectedEditTx" @saved="refreshData" />
-    <ExcelUploadModal v-model:visible="showExcelModal" @saved="refreshData" />
+    <!-- Modal Tambah / Edit Transaksi Sesuai Struktur Excel -->
+    <Dialog
+      v-model:visible="showFormDialog"
+      modal
+      :header="editingId !== null ? 'Edit Transaksi Kas' : 'Tambah Transaksi Baru'"
+      :style="{ width: '95vw', maxWidth: '500px' }"
+    >
+      <form class="space-y-4 pt-1" @submit.prevent="saveMutation.mutate()">
+        <div class="flex flex-col gap-1.5">
+          <label class="text-sm font-medium text-slate-700">Jenis Transaksi</label>
+          <SelectButton
+            v-model="formType"
+            :options="typeOptions"
+            optionLabel="label"
+            optionValue="value"
+            :allowEmpty="false"
+            class="w-full"
+          />
+        </div>
+
+        <div class="flex flex-col gap-1.5">
+          <label class="text-sm font-medium text-slate-700">Tanggal</label>
+          <DatePicker
+            v-model="formDate"
+            dateFormat="dd/mm/yy"
+            showIcon
+            class="w-full"
+          />
+        </div>
+
+        <div class="flex flex-col gap-1.5">
+          <label class="text-sm font-medium text-slate-700">Nama Barang</label>
+          <InputText
+            v-model="formNamaBarang"
+            placeholder="Misal: Voucher Android / Belanja DVD / Print Modul"
+            required
+          />
+        </div>
+
+        <div class="grid grid-cols-2 gap-3">
+          <div class="flex flex-col gap-1.5">
+            <label class="text-sm font-medium text-slate-700">Harga Satuan (Rp)</label>
+            <InputNumber
+              v-model="formHargaSatuan"
+              mode="currency"
+              currency="IDR"
+              locale="id-ID"
+              :minFractionDigits="0"
+              placeholder="Rp 0"
+              class="w-full"
+            />
+          </div>
+
+          <div class="flex flex-col gap-1.5">
+            <label class="text-sm font-medium text-slate-700">Jml (Jumlah)</label>
+            <InputNumber
+              v-model="formJml"
+              :min="1"
+              showButtons
+              class="w-full"
+            />
+          </div>
+        </div>
+
+        <div class="p-3 bg-slate-50 rounded-lg border border-slate-200 flex items-center justify-between">
+          <span class="text-sm font-medium text-slate-600">Total Harga Otomatis:</span>
+          <span
+            class="text-base font-bold"
+            :class="formType === 'IN' ? 'text-emerald-600' : 'text-rose-600'"
+          >
+            {{ formatRupiah(formTotalHarga) }}
+          </span>
+        </div>
+
+        <div class="flex flex-col gap-1.5">
+          <label class="text-sm font-medium text-slate-700">Catatan Tambahan (Opsional)</label>
+          <Textarea
+            v-model="formNotes"
+            rows="2"
+            placeholder="Keterangan detail jika diperlukan..."
+            autoResize
+          />
+        </div>
+
+        <div class="flex justify-end gap-2 pt-3 border-t border-slate-100">
+          <Button
+            type="button"
+            label="Batal"
+            severity="secondary"
+            text
+            @click="showFormDialog = false"
+          />
+          <Button
+            type="submit"
+            :label="editingId !== null ? 'Simpan Perubahan' : 'Simpan Transaksi'"
+            icon="pi pi-check"
+            :loading="saveMutation.isPending.value"
+          />
+        </div>
+      </form>
+    </Dialog>
+
+    <!-- Dialog Template & Import Excel -->
+    <ExcelImportDialog
+      v-model:visible="showExcelDialog"
+      @success="refetch()"
+    />
   </div>
 </template>
