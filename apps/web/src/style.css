@@ -1,2 +1,15 @@
 @import "tailwindcss";
-@import "primeicons/primeicons.css";
+
+@layer base {
+  body {
+    background-color: #f8fafc;
+    color: #1e293b;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body ::selection {
+    background-color: #d1fae5;
+    color: #064e3b;
+  }
+}
