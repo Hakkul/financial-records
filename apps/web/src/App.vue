@@ -1,64 +1,110 @@
 <script setup lang="ts">
-import { useRouter } from 'vue-router'
-import Toast from 'primevue/toast'
-import Button from 'primevue/button'
-import Tag from 'primevue/tag'
-import { currentUser, isSuperAdmin, logoutUser } from './lib/auth'
+import { computed } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { currentUser, isSuperAdmin } from './lib/auth'
 
+const route = useRoute()
 const router = useRouter()
 
+const isLoginPage = computed(() => route.path === '/login')
+
+const displayName = computed(() => {
+  if (!currentUser.value) return ''
+  return currentUser.value.full_name || currentUser.value.email?.split('@')[0] || 'User'
+})
+
+const roleLabel = computed(() => {
+  const role = currentUser.value?.role || 'client'
+  return role.replace('_', ' ').toUpperCase()
+})
+
 function handleLogout() {
-  logoutUser()
-  router.push({ name: 'login' })
+  // clearSession()
+  router.push('/login')
 }
 </script>
 
 <template>
-  <Toast />
-  <div class="min-h-screen bg-slate-50 text-slate-800">
-    <!-- Navbar tampil hanya jika sudah login -->
-    <header v-if="currentUser" class="bg-white border-b border-slate-200 sticky top-0 z-10">
-      <div class="max-w-7xl mx-auto px-4 h-16 flex items-center justify-between">
+  <div class="min-h-screen flex flex-col bg-slate-50 text-slate-800">
+    <!-- Top Navbar (sembunyikan di halaman login) -->
+    <header
+      v-if="!isLoginPage && currentUser"
+      class="bg-white border-b border-slate-200 sticky top-0 z-30"
+    >
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+        <!-- Logo & Menu Navigasi -->
         <div class="flex items-center gap-6">
-          <router-link to="/" class="flex items-center gap-2 font-bold text-slate-800 text-lg">
-            <i class="pi pi-wallet text-emerald-600"></i>
+          <router-link to="/" class="flex items-center gap-2.5 text-slate-900 font-bold text-lg">
+            <span class="p-2 rounded-xl bg-emerald-600 text-white shadow-2xs">
+              <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z" />
+              </svg>
+            </span>
             <span>Kas Jurusan TKJ</span>
           </router-link>
 
-          <nav class="flex items-center gap-2">
+          <nav class="flex items-center gap-1.5">
             <router-link
               to="/"
-              class="px-3 py-1.5 rounded-md text-sm font-medium hover:bg-slate-100"
-              active-class="bg-emerald-50 text-emerald-700"
+              class="px-3.5 py-2 rounded-lg text-sm font-semibold transition"
+              :class="
+                route.path === '/'
+                  ? 'bg-emerald-50 text-emerald-700'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              "
             >
               Rekapan Kas
             </router-link>
+
             <router-link
               v-if="isSuperAdmin"
               to="/users"
-              class="px-3 py-1.5 rounded-md text-sm font-medium hover:bg-slate-100"
-              active-class="bg-emerald-50 text-emerald-700"
+              class="px-3.5 py-2 rounded-lg text-sm font-semibold transition"
+              :class="
+                route.path === '/users'
+                  ? 'bg-emerald-50 text-emerald-700'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              "
             >
               Kelola User
             </router-link>
           </nav>
         </div>
 
-        <div class="flex items-center gap-3">
-          <div class="hidden sm:flex flex-col items-end">
-            <span class="text-sm font-medium">{{ currentUser.full_name }}</span>
-            <Tag
-              :value="currentUser.role.toUpperCase()"
-              :severity="currentUser.role === 'super_admin' ? 'warn' : currentUser.role === 'admin' ? 'info' : 'secondary'"
-              class="text-[10px] py-0 px-1.5"
-            />
+        <!-- Info Akun & Tombol Keluar -->
+        <div class="flex items-center gap-4">
+          <div class="text-right hidden sm:block">
+            <div class="text-sm font-semibold text-slate-800 leading-tight">{{ displayName }}</div>
+            <span
+              class="inline-block mt-0.5 px-2 py-0.5 rounded text-[10px] font-bold tracking-wider"
+              :class="
+                currentUser.role === 'super_admin'
+                  ? 'bg-amber-100 text-amber-800'
+                  : currentUser.role === 'admin'
+                    ? 'bg-sky-100 text-sky-800'
+                    : 'bg-slate-100 text-slate-700'
+              "
+            >
+              {{ roleLabel }}
+            </span>
           </div>
-          <Button icon="pi pi-sign-out" label="Keluar" severity="secondary" text size="small" @click="handleLogout" />
+
+          <button
+            type="button"
+            class="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-600 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+            @click="handleLogout"
+          >
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
+            </svg>
+            <span>Keluar</span>
+          </button>
         </div>
       </div>
     </header>
 
-    <main>
+    <!-- Konten Halaman -->
+    <main class="flex-1">
       <router-view />
     </main>
   </div>

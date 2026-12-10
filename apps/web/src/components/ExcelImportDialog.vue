@@ -1,12 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import * as XLSX from 'xlsx'
-import Dialog from 'primevue/dialog'
-import Button from 'primevue/button'
-import DataTable from 'primevue/datatable'
-import Column from 'primevue/column'
-import Tag from 'primevue/tag'
-import { useToast } from 'primevue/usetoast'
 import { api } from '../lib/api'
 import { formatRupiah } from '../lib/format'
 
@@ -16,12 +10,12 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'update:visible', value: boolean): void
-  (e: 'success'): void
+  (e: 'success', message: string): void
 }>()
 
-const toast = useToast()
 const previewRows = ref<any[]>([])
 const loading = ref(false)
+const errorMsg = ref('')
 
 const MONTH_MAP: Record<string, string> = {
   jan: '01', januari: '01', january: '01',
@@ -49,61 +43,57 @@ function normalizeDateToYMD(rawVal: any): string {
   const str = String(rawVal || '').trim()
   if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str
 
-  // Tangani format DD/MM/YYYY atau DD-MM-YYYY
   const dmy = str.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/)
   if (dmy) {
     return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`
   }
 
-  // Tangani format teks seperti "01 Jan 2018" atau "14 Maret 2018"
   const textMonth = str.match(/^(\d{1,2})[\s\-\/]+([a-zA-Z]+)[\s\-\/]+(\d{4})$/)
   if (textMonth) {
     const day = textMonth[1].padStart(2, '0')
     const month = MONTH_MAP[textMonth[2].toLowerCase()]
     const year = textMonth[3]
-    if (month) {
-      return `${year}-${month}-${day}`
-    }
+    if (month) return `${year}-${month}-${day}`
   }
 
-  // Fallback ke tanggal hari ini
   const now = new Date()
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
 }
+
 function downloadTemplate() {
   const sampleData = [
     {
       No: 1,
       Tanggal: '2026-12-09',
-      'Nama Barang': 'Iuran Kas Bulanan Kelas XI TKJ 1',
-      'Harga Satuan': 250000,
-      Jml: 1,
-      'Total Harga': 250000,
+      'Nama Barang': 'Voucher Android',
+      'Harga Satuan': 1500,
+      Jml: 2,
+      'Total Harga': 3000,
       Jenis: 'Pemasukan',
-      Saldo: 250000,
+      Saldo: 3000,
     },
     {
       No: 2,
       Tanggal: '2026-12-10',
-      'Nama Barang': 'Konektor RJ45 Cat6 (1 Pack)',
-      'Harga Satuan': 45000,
-      Jml: 2,
-      'Total Harga': 90000,
+      'Nama Barang': 'Belanja DVD',
+      'Harga Satuan': 1700,
+      Jml: 1,
+      'Total Harga': 1700,
       Jenis: 'Pengeluaran',
-      Saldo: 160000,
+      Saldo: 1300,
     },
   ]
 
   const worksheet = XLSX.utils.json_to_sheet(sampleData)
   worksheet['!cols'] = [
-    { wch: 6 },  // No
-    { wch: 14 }, // Tanggal
-    { wch: 35 }, // Nama Barang
-    { wch: 16 }, // Harga Satuan
-    { wch: 8 },  // Jml
-    { wch: 16 }, // Total Harga
-    { wch: 14 }, // Jenis
-    { wch: 16 }, // Saldo
+    { wch: 6 },
+    { wch: 14 },
+    { wch: 32 },
+    { wch: 16 },
+    { wch: 8 },
+    { wch: 16 },
+    { wch: 14 },
+    { wch: 16 },
   ]
 
   const workbook = XLSX.utils.book_new()
@@ -112,6 +102,7 @@ function downloadTemplate() {
 }
 
 function handleFileUpload(event: Event) {
+  errorMsg.value = ''
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   if (!file) return
@@ -139,13 +130,11 @@ function handleFileUpload(event: Event) {
 
           const currentSaldo = Number(String(row['Saldo']).replace(/[^0-9.-]/g, ''))
 
-          // 1. Deteksi Pemasukan vs Pengeluaran
           const jenisText = String(row['Jenis'] || '').toLowerCase()
           let isOut = false
           if (jenisText) {
             isOut = jenisText.includes('keluar') || jenisText === 'out'
           } else if (!isNaN(currentSaldo) && String(row['Saldo']).trim() !== '') {
-            // Deteksi otomatis dari pergerakan kolom Saldo di Excel
             isOut = currentSaldo < prevSaldo
           } else {
             isOut = rawTotal < 0
@@ -155,7 +144,6 @@ function handleFileUpload(event: Event) {
             prevSaldo = currentSaldo
           }
 
-          // 2. Rapikan nama barang yang memakai tanda kutip pengulangan (")
           let namaBarang = String(row['Nama Barang'] || '').trim()
           if (namaBarang === '"' || namaBarang === '" "') {
             namaBarang = lastNamaBarang || 'Transaksi Kas'
@@ -183,12 +171,7 @@ function handleFileUpload(event: Event) {
         })
         .filter((item) => item.amount > 0)
     } catch {
-      toast.add({
-        severity: 'error',
-        summary: 'Gagal Membaca File',
-        detail: 'Pastikan format file adalah .xlsx atau .xls sesuai template.',
-        life: 4000,
-      })
+      errorMsg.value = 'Gagal membaca file. Pastikan format file adalah .xlsx atau .xls.'
     } finally {
       input.value = ''
     }
@@ -199,6 +182,7 @@ function handleFileUpload(event: Event) {
 async function saveImportedData() {
   if (previewRows.value.length === 0) return
   loading.value = true
+  errorMsg.value = ''
   try {
     const items = previewRows.value.map((item) => ({
       transaction_date: item.transaction_date,
@@ -222,104 +206,183 @@ async function saveImportedData() {
       throw new Error(msg)
     }
 
-    toast.add({
-      severity: 'success',
-      summary: 'Import Berhasil',
-      detail: resData.message || `${items.length} baris transaksi berhasil direkap.`,
-      life: 3500,
-    })
+    const successText = resData.message || `${items.length} baris transaksi berhasil direkap.`
     previewRows.value = []
     emit('update:visible', false)
-    emit('success')
+    emit('success', successText)
   } catch (err: any) {
-    toast.add({
-      severity: 'error',
-      summary: 'Gagal Menyimpan',
-      detail: err.message || 'Terjadi kesalahan saat menyimpan data Excel.',
-      life: 4000,
-    })
+    errorMsg.value = err.message || 'Terjadi kesalahan saat menyimpan data Excel.'
   } finally {
     loading.value = false
   }
 }
+
+function closeModal() {
+  if (loading.value) return
+  errorMsg.value = ''
+  emit('update:visible', false)
+}
 </script>
 
 <template>
-  <Dialog
-    :visible="props.visible"
-    @update:visible="emit('update:visible', $event)"
-    modal
-    header="Import & Preview Rekapan Excel"
-    :style="{ width: '90vw', maxWidth: '1050px' }"
-  >
-    <div class="space-y-4">
-      <div class="flex flex-wrap items-center justify-between gap-3 p-4 bg-slate-50 rounded-lg border border-slate-200">
-        <div>
-          <p class="text-sm font-semibold text-slate-800">1. Unduh atau Siapkan File Excel</p>
-          <p class="text-xs text-slate-500">
-            Kolom: No, Tanggal, Nama Barang, Harga Satuan, Jml, Total Harga, Jenis, Saldo
-          </p>
+  <Teleport to="body">
+    <div
+      v-if="props.visible"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4"
+      @click.self="closeModal"
+    >
+      <div class="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-5xl overflow-hidden flex flex-col max-h-[90vh]">
+        <!-- Header Modal -->
+        <div class="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+          <div>
+            <h3 class="text-lg font-bold text-slate-800">Import & Preview Rekapan Excel</h3>
+            <p class="text-xs text-slate-500 mt-0.5">
+              Unggah file Excel buku kas atau unduh template resmi terlebih dahulu
+            </p>
+          </div>
+          <button
+            type="button"
+            class="p-2 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-lg transition cursor-pointer"
+            @click="closeModal"
+          >
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
         </div>
-        <div class="flex items-center gap-2">
-          <Button
-            label="Download Template"
-            icon="pi pi-download"
-            severity="secondary"
-            outlined
-            size="small"
-            @click="downloadTemplate"
-          />
-          <label class="cursor-pointer inline-flex items-center gap-2 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium rounded-md transition">
-            <i class="pi pi-upload"></i>
-            <span>Pilih File Excel</span>
-            <input type="file" accept=".xlsx,.xls,.csv" class="hidden" @change="handleFileUpload" />
-          </label>
-        </div>
-      </div>
 
-      <div v-if="previewRows.length > 0">
-        <p class="text-sm font-semibold text-slate-700 mb-2">
-          Pratinjau Data ({{ previewRows.length }} Baris)
-        </p>
-        <DataTable :value="previewRows" size="small" scrollable scrollHeight="350px" showGridlines>
-          <Column field="no" header="No" style="width: 60px" />
-          <Column field="transaction_date" header="Tanggal" style="width: 120px" />
-          <Column field="nama_barang" header="Nama Barang" style="min-width: 220px" />
-          <Column header="Harga Satuan" style="width: 140px">
-            <template #body="{ data }">{{ formatRupiah(data.harga_satuan) }}</template>
-          </Column>
-          <Column field="jml" header="Jml" style="width: 70px" />
-          <Column header="Total Harga" style="width: 150px">
-            <template #body="{ data }">
-              <span :class="data.type === 'IN' ? 'text-emerald-600 font-semibold' : 'text-rose-600 font-semibold'">
-                {{ formatRupiah(data.amount) }}
-              </span>
-            </template>
-          </Column>
-          <Column header="Jenis" style="width: 120px">
-            <template #body="{ data }">
-              <Tag
-                :value="data.type === 'IN' ? 'Pemasukan' : 'Pengeluaran'"
-                :severity="data.type === 'IN' ? 'success' : 'danger'"
-              />
-            </template>
-          </Column>
-          <Column header="Saldo (Excel)" style="width: 150px">
-            <template #body="{ data }">{{ formatRupiah(data.saldo_excel) }}</template>
-          </Column>
-        </DataTable>
+        <!-- Body Modal -->
+        <div class="p-6 overflow-y-auto space-y-5">
+          <!-- Alert Error -->
+          <div
+            v-if="errorMsg"
+            class="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-sm flex items-center gap-2.5"
+          >
+            <svg class="w-5 h-5 shrink-0 text-rose-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+            </svg>
+            <span>{{ errorMsg }}</span>
+          </div>
+
+          <!-- Area Pilih File & Download Template -->
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 rounded-xl bg-slate-50 border border-dashed border-slate-300">
+            <div>
+              <p class="text-sm font-semibold text-slate-800">1. Siapkan atau Pilih File Excel (.xlsx / .xls)</p>
+              <p class="text-xs text-slate-500 mt-1">
+                Kolom: No, Tanggal, Nama Barang, Harga Satuan, Jml, Total Harga, Jenis, Saldo
+              </p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                class="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 transition cursor-pointer"
+                @click="downloadTemplate"
+              >
+                <svg class="w-4 h-4 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                </svg>
+                Download Template
+              </button>
+
+              <label class="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium text-white bg-emerald-600 hover:bg-emerald-700 shadow-xs transition cursor-pointer">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+                </svg>
+                Pilih File Excel
+                <input type="file" accept=".xlsx,.xls,.csv" class="hidden" @change="handleFileUpload" />
+              </label>
+            </div>
+          </div>
+
+          <!-- Tabel Preview -->
+          <div v-if="previewRows.length > 0" class="space-y-2.5">
+            <div class="flex items-center justify-between">
+              <p class="text-sm font-semibold text-slate-700">
+                Pratinjau Data ({{ previewRows.length }} Baris Siap Disimpan)
+              </p>
+              <button
+                type="button"
+                class="text-xs text-rose-600 hover:underline cursor-pointer"
+                @click="previewRows = []"
+              >
+                Bersihkan Pratinjau
+              </button>
+            </div>
+
+            <div class="border border-slate-200 rounded-xl overflow-hidden">
+              <div class="overflow-x-auto max-h-80">
+                <table class="w-full text-left border-collapse text-sm">
+                  <thead class="bg-slate-800 text-white text-xs uppercase sticky top-0">
+                    <tr>
+                      <th class="px-3.5 py-2.5 font-semibold">No</th>
+                      <th class="px-3.5 py-2.5 font-semibold">Tanggal</th>
+                      <th class="px-3.5 py-2.5 font-semibold">Nama Barang</th>
+                      <th class="px-3.5 py-2.5 font-semibold text-right">Harga Satuan</th>
+                      <th class="px-3.5 py-2.5 font-semibold text-center">Jml</th>
+                      <th class="px-3.5 py-2.5 font-semibold text-right">Total Harga</th>
+                      <th class="px-3.5 py-2.5 font-semibold text-center">Jenis</th>
+                      <th class="px-3.5 py-2.5 font-semibold text-right">Saldo (Excel)</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-slate-200 bg-white">
+                    <tr v-for="row in previewRows" :key="row.no" class="hover:bg-slate-50">
+                      <td class="px-3.5 py-2 text-slate-500">{{ row.no }}</td>
+                      <td class="px-3.5 py-2 text-slate-700 whitespace-nowrap">{{ row.transaction_date }}</td>
+                      <td class="px-3.5 py-2 font-medium text-slate-800">{{ row.nama_barang }}</td>
+                      <td class="px-3.5 py-2 text-slate-600 text-right whitespace-nowrap">{{ formatRupiah(row.harga_satuan) }}</td>
+                      <td class="px-3.5 py-2 text-slate-700 text-center">{{ row.jml }}</td>
+                      <td
+                        class="px-3.5 py-2 font-semibold text-right whitespace-nowrap"
+                        :class="row.type === 'IN' ? 'text-emerald-600' : 'text-rose-600'"
+                      >
+                        {{ formatRupiah(row.amount) }}
+                      </td>
+                      <td class="px-3.5 py-2 text-center">
+                        <span
+                          class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium"
+                          :class="
+                            row.type === 'IN'
+                              ? 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/20'
+                              : 'bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-600/20'
+                          "
+                        >
+                          {{ row.type === 'IN' ? 'Pemasukan' : 'Pengeluaran' }}
+                        </span>
+                      </td>
+                      <td class="px-3.5 py-2 font-medium text-slate-800 text-right whitespace-nowrap">
+                        {{ formatRupiah(row.saldo_excel) }}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Footer Modal -->
+        <div class="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-3">
+          <button
+            type="button"
+            class="px-4 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-200/70 transition cursor-pointer"
+            @click="closeModal"
+          >
+            Batal
+          </button>
+          <button
+            type="button"
+            :disabled="previewRows.length === 0 || loading"
+            class="inline-flex items-center gap-2 px-5 py-2 rounded-lg text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed shadow-xs transition cursor-pointer"
+            @click="saveImportedData"
+          >
+            <svg v-if="loading" class="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
+              <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
+              <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z" />
+            </svg>
+            <span>{{ loading ? 'Menyimpan...' : 'Simpan ke Kas' }}</span>
+          </button>
+        </div>
       </div>
     </div>
-
-    <template #footer>
-      <Button label="Batal" severity="secondary" text @click="emit('update:visible', false)" />
-      <Button
-        label="Simpan ke Kas"
-        icon="pi pi-check"
-        :disabled="previewRows.length === 0"
-        :loading="loading"
-        @click="saveImportedData"
-      />
-    </template>
-  </Dialog>
+  </Teleport>
 </template>
