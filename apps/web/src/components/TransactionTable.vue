@@ -13,7 +13,6 @@ const emit = defineEmits<{
   (e: 'edit', row: MappedTransaction): void
 }>()
 
-// Filter Tab Jenis Transaksi di Header Tabel
 const typeFilter = ref<'ALL' | 'IN' | 'OUT'>('ALL')
 
 const currentPage = ref(1)
@@ -73,10 +72,9 @@ function selectPageSize(size: number) {
 
 <template>
   <div class="w-full min-w-0 bg-white rounded-2xl border border-slate-200/90 shadow-xs overflow-hidden">
-    <!-- Toolbar Atas Tabel: Tab Filter Cepat + Info Jumlah Baris -->
-    <div class="px-4 sm:px-5 py-3.5 bg-slate-50/80 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-3">
-      <!-- Segmented Pill Tabs -->
-      <div class="inline-flex items-center p-1 rounded-xl bg-slate-200/70 gap-1">
+    <!-- Toolbar Atas Tabel: Tab Filter Cepat + Legenda -->
+    <div class="px-4 sm:px-5 py-3.5 bg-white border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+      <div class="inline-flex items-center p-1 rounded-xl bg-slate-100 gap-1">
         <button
           type="button"
           class="px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5"
@@ -90,7 +88,7 @@ function selectPageSize(size: number) {
           <span>Semua</span>
           <span
             class="px-1.5 py-0.2 rounded-full text-[10px]"
-            :class="typeFilter === 'ALL' ? 'bg-slate-100 text-slate-700' : 'bg-slate-300/60 text-slate-600'"
+            :class="typeFilter === 'ALL' ? 'bg-slate-100 text-slate-700' : 'bg-slate-200/80 text-slate-600'"
           >
             {{ counts.all }}
           </span>
@@ -135,7 +133,6 @@ function selectPageSize(size: number) {
         </button>
       </div>
 
-      <!-- Legenda Indikator Warna -->
       <div class="hidden sm:flex items-center gap-4 text-xs text-slate-500">
         <span class="inline-flex items-center gap-1.5">
           <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
@@ -245,16 +242,17 @@ function selectPageSize(size: number) {
     <div class="hidden md:block w-full overflow-x-auto">
       <table class="w-full text-left border-collapse text-sm">
         <thead>
-          <tr class="bg-linear-to-r from-slate-900 via-slate-800 to-slate-900 text-slate-100 text-[11px] uppercase tracking-wider">
-            <th class="px-4 py-3.5 font-semibold w-14 text-center">No</th>
-            <th class="px-4 py-3.5 font-semibold whitespace-nowrap">Tanggal</th>
-            <th class="px-4 py-3.5 font-semibold min-w-56">Nama Barang / Keperluan</th>
-            <th class="px-4 py-3.5 font-semibold text-right whitespace-nowrap">Harga Satuan</th>
-            <th class="px-4 py-3.5 font-semibold text-center w-20">Jml</th>
-            <th class="px-4 py-3.5 font-semibold text-right whitespace-nowrap">Total Harga</th>
-            <th class="px-4 py-3.5 font-semibold text-center w-32">Jenis</th>
-            <th class="px-4 py-3.5 font-semibold text-right whitespace-nowrap">Saldo</th>
-            <th v-if="canEdit" class="px-4 py-3.5 font-semibold text-center w-20">Aksi</th>
+          <!-- Header Tabel Bernuansa Emerald Lembut agar Sinkron dengan Tema Dashboard -->
+          <tr class="bg-emerald-50/80 text-emerald-950 border-y border-emerald-200/80 text-[11px] font-bold uppercase tracking-wider">
+            <th class="px-4 py-3.5 w-14 text-center">No</th>
+            <th class="px-4 py-3.5 w-32 whitespace-nowrap">Tanggal</th>
+            <th class="px-4 py-3.5 w-72 lg:w-80">Nama Barang / Keperluan</th>
+            <th class="px-4 py-3.5 text-right whitespace-nowrap">Harga Satuan</th>
+            <th class="px-4 py-3.5 text-center w-20">Jml</th>
+            <th class="px-4 py-3.5 text-right whitespace-nowrap">Total Harga</th>
+            <th class="px-4 py-3.5 text-center w-32">Jenis</th>
+            <th class="px-4 py-3.5 text-right whitespace-nowrap">Saldo</th>
+            <th v-if="canEdit" class="px-4 py-3.5 text-center w-20">Aksi</th>
           </tr>
         </thead>
 
@@ -350,7 +348,7 @@ function selectPageSize(size: number) {
             <td class="px-4 py-3 text-right whitespace-nowrap tabular-nums">
               <span
                 class="font-bold px-2.5 py-1 rounded-lg"
-                :class="row.saldo < 0 ? 'bg-rose-50 text-rose-700' : 'bg-slate-100/80 text-slate-900 group-hover:bg-white'"
+                :class="row.saldo < 0 ? 'bg-rose-50 text-rose-700' : 'bg-emerald-50/70 text-emerald-950 group-hover:bg-white'"
               >
                 {{ formatRupiah(row.saldo) }}
               </span>
@@ -373,7 +371,7 @@ function selectPageSize(size: number) {
 
         <!-- Ringkasan Subtotal Halaman Aktif -->
         <tfoot v-if="!isLoading && paginatedTransactions.length > 0">
-          <tr class="bg-slate-50 border-t-2 border-slate-200 text-xs font-semibold text-slate-600">
+          <tr class="bg-emerald-50/40 border-t-2 border-emerald-100 text-xs font-semibold text-slate-600">
             <td :colspan="5" class="px-4 py-3 text-right uppercase tracking-wider text-slate-500">
               Subtotal Halaman Ini ({{ paginatedTransactions.length }} baris):
             </td>
@@ -387,7 +385,7 @@ function selectPageSize(size: number) {
             </td>
             <td :colspan="canEdit ? 3 : 2" class="px-4 py-3 text-right text-slate-500 tabular-nums">
               Saldo Akhir Halaman:
-              <span class="font-bold text-slate-900 ml-1">
+              <span class="font-bold text-emerald-950 ml-1">
                 {{ formatRupiah(paginatedTransactions[paginatedTransactions.length - 1].saldo) }}
               </span>
             </td>
