@@ -475,10 +475,16 @@ function handleExcelSuccess(msg: string) {
       </div>
     </div>
 
-    <!-- Tabel Utama Sesuai Struktur Excel -->
-    <div class="bg-white rounded-2xl border border-slate-200/90 shadow-2xs overflow-hidden">
-      <div class="overflow-x-auto">
-        <table class="w-full text-left border-collapse text-sm">
+<!-- Tabel Utama Sesuai Struktur Excel -->
+    <div class="w-full min-w-0 bg-white rounded-2xl border border-slate-200/90 shadow-2xs">
+      <!-- Petunjuk geser khusus layar HP -->
+      <div class="sm:hidden px-4 py-2 bg-slate-100 border-b border-slate-200 text-[11px] font-medium text-slate-500 flex items-center justify-between rounded-t-2xl">
+        <span>← Geser tabel ke samping untuk melihat semua kolom →</span>
+      </div>
+
+      <div class="w-full overflow-x-auto" style="overflow-x: auto; -webkit-overflow-scrolling: touch;">
+        <table class="w-full text-left border-collapse text-sm" style="min-width: 920px;">
+          <!-- isi thead dan tbody tetap sama -->
           <thead>
             <tr class="bg-slate-800 text-white text-xs uppercase tracking-wider">
               <th class="px-4 py-3.5 font-semibold w-14">No</th>

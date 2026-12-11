@@ -1,7 +1,12 @@
 @import "tailwindcss";
 
 @layer base {
-  body {
+  html,
+  body,
+  #app {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: clip;
     background-color: #f8fafc;
     color: #1e293b;
     -webkit-font-smoothing: antialiased;

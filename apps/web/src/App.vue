@@ -25,28 +25,28 @@ function handleLogout() {
 </script>
 
 <template>
-  <div class="min-h-screen flex flex-col bg-slate-50 text-slate-800">
+  <div class="min-h-screen w-full overflow-x-hidden flex flex-col bg-slate-50 text-slate-800">
     <!-- Top Navbar (sembunyikan di halaman login) -->
     <header
       v-if="!isLoginPage && currentUser"
-      class="bg-white border-b border-slate-200 sticky top-0 z-30"
+      class="bg-white border-b border-slate-200 sticky top-0 z-30 w-full"
     >
-      <div class="w-full px-4 sm:px-6 lg:px-10 h-16 flex items-center justify-between gap-4">
+      <div class="w-full px-3 sm:px-6 lg:px-10 min-h-16 py-2 flex flex-wrap items-center justify-between gap-2">
         <!-- Logo & Menu Navigasi -->
-        <div class="flex items-center gap-6">
-          <router-link to="/" class="flex items-center gap-2.5 text-slate-900 font-bold text-lg">
-            <span class="p-2 rounded-xl bg-emerald-600 text-white shadow-2xs">
-              <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <div class="flex items-center gap-3 sm:gap-6 min-w-0">
+          <router-link to="/" class="flex items-center gap-2 text-slate-900 font-bold text-base sm:text-lg shrink-0">
+            <span class="p-1.5 sm:p-2 rounded-xl bg-emerald-600 text-white shadow-2xs">
+              <svg class="w-4 h-4 sm:w-5 sm:h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z" />
               </svg>
             </span>
-            <span>Kas Jurusan TKJ</span>
+            <span class="truncate">Kas TKJ</span>
           </router-link>
 
-          <nav class="flex items-center gap-1.5">
+          <nav class="flex items-center gap-1 sm:gap-1.5">
             <router-link
               to="/"
-              class="px-3.5 py-2 rounded-lg text-sm font-semibold transition"
+              class="px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-lg text-xs sm:text-sm font-semibold whitespace-nowrap transition"
               :class="
                 route.path === '/'
                   ? 'bg-emerald-50 text-emerald-700'
@@ -59,7 +59,7 @@ function handleLogout() {
             <router-link
               v-if="isSuperAdmin"
               to="/users"
-              class="px-3.5 py-2 rounded-lg text-sm font-semibold transition"
+              class="px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-lg text-xs sm:text-sm font-semibold whitespace-nowrap transition"
               :class="
                 route.path === '/users'
                   ? 'bg-emerald-50 text-emerald-700'
@@ -72,7 +72,7 @@ function handleLogout() {
         </div>
 
         <!-- Info Akun & Tombol Keluar -->
-        <div class="flex items-center gap-4">
+        <div class="flex items-center gap-2 sm:gap-4 shrink-0">
           <div class="text-right hidden sm:block">
             <div class="text-sm font-semibold text-slate-800 leading-tight">{{ displayName }}</div>
             <span
@@ -91,7 +91,7 @@ function handleLogout() {
 
           <button
             type="button"
-            class="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-600 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+            class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg text-xs sm:text-sm font-medium text-slate-600 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
             @click="handleLogout"
           >
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -104,7 +104,7 @@ function handleLogout() {
     </header>
 
     <!-- Konten Halaman -->
-    <main class="flex-1">
+    <main class="flex-1 w-full min-w-0">
       <router-view />
     </main>
   </div>
