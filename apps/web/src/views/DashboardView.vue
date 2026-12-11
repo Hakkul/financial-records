@@ -6,6 +6,7 @@ import { api } from '../lib/api'
 import { isAdminOrAbove } from '../lib/auth'
 import { formatRupiah, formatDate } from '../lib/format'
 import ExcelImportDialog from '../components/ExcelImportDialog.vue'
+import { currentUser } from '../lib/auth'
 
 type TransactionRow = {
   id: number
@@ -293,6 +294,10 @@ const saveMutation = useMutation({
   },
 })
 
+const canEdit = computed(
+  () => currentUser.value?.role === 'admin' || currentUser.value?.role === 'super_admin'
+)
+
 function handleExcelSuccess(msg: string) {
   showToast('success', msg)
   refetch()
@@ -476,15 +481,92 @@ function handleExcelSuccess(msg: string) {
     </div>
 
 <!-- Tabel Utama Sesuai Struktur Excel -->
-    <div class="w-full min-w-0 bg-white rounded-2xl border border-slate-200/90 shadow-2xs">
-      <!-- Petunjuk geser khusus layar HP -->
-      <div class="sm:hidden px-4 py-2 bg-slate-100 border-b border-slate-200 text-[11px] font-medium text-slate-500 flex items-center justify-between rounded-t-2xl">
-        <span>← Geser tabel ke samping untuk melihat semua kolom →</span>
+   <!-- Tampilan Data: Kartu di Mobile (< 768px) & Tabel Excel di Desktop (>= 768px) -->
+    <div class="w-full min-w-0 bg-white rounded-2xl border border-slate-200/90 shadow-2xs overflow-hidden">
+      <!-- 1. TAMPILAN MOBILE (Tanpa Scroll Samping, Semua Info Terlihat) -->
+      <div class="md:hidden divide-y divide-slate-200">
+        <div
+          v-if="paginatedTransactions.length === 0"
+          class="p-8 text-center text-sm text-slate-400"
+        >
+          Belum ada data transaksi kas.
+        </div>
+
+        <div
+          v-for="row in paginatedTransactions"
+          :key="'m-' + row.id"
+          class="p-4 space-y-2.5 hover:bg-slate-50 transition"
+        >
+          <!-- Baris 1: No, Tanggal, Badge Jenis & Tombol Edit -->
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2 text-xs text-slate-500">
+              <span class="font-semibold text-slate-700">#{{ row.row_no }}</span>
+              <span>•</span>
+              <span>{{ formatDate(row.transaction_date) }}</span>
+            </div>
+
+            <div class="flex items-center gap-2">
+              <span
+                class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium"
+                :class="
+                  row.type === 'IN'
+                    ? 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/20'
+                    : 'bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-600/20'
+                "
+              >
+                {{ row.type === 'IN' ? 'Pemasukan' : 'Pengeluaran' }}
+              </span>
+
+              <button
+                v-if="canEdit"
+                type="button"
+                class="p-1.5 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg transition cursor-pointer"
+                title="Edit Transaksi"
+                @click="openEditModal(row)"
+              >
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- Baris 2: Nama Barang & Rincian Harga Satuan x Jml -->
+          <div>
+            <p class="font-semibold text-slate-800 text-sm leading-snug">
+              {{ row.nama_barang }}
+            </p>
+            <p class="text-xs text-slate-500 mt-0.5">
+              {{ formatRupiah(row.harga_satuan) }} × {{ row.jml }} unit
+            </p>
+          </div>
+
+          <!-- Baris 3: Total Harga & Saldo Berantai -->
+          <div class="pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
+            <div>
+              <span class="text-slate-400 block">Total Harga</span>
+              <span
+                class="font-bold text-sm"
+                :class="row.type === 'IN' ? 'text-emerald-600' : 'text-rose-600'"
+              >
+                {{ row.type === 'IN' ? '+' : '-' }} {{ formatRupiah(row.amount) }}
+              </span>
+            </div>
+
+            <div class="text-right">
+              <span class="text-slate-400 block">Saldo</span>
+              <span class="font-bold text-slate-800 text-sm">
+                {{ formatRupiah(row.saldo) }}
+              </span>
+            </div>
+          </div>
+        </div>
       </div>
 
-      <div class="w-full overflow-x-auto" style="overflow-x: auto; -webkit-overflow-scrolling: touch;">
-        <table class="w-full text-left border-collapse text-sm" style="min-width: 920px;">
-          <!-- isi thead dan tbody tetap sama -->
+      <!-- 2. TAMPILAN DESKTOP / LAPTOP (Tabel Lengkap 9 Kolom) -->
+      <div class="hidden md:block w-full overflow-x-auto">
+        <table class="w-full text-left border-collapse text-sm">
+          <!-- Pertahankan <thead> dan <tbody> yang sudah ada di sini -->
           <thead>
             <tr class="bg-slate-800 text-white text-xs uppercase tracking-wider">
               <th class="px-4 py-3.5 font-semibold w-14">No</th>
