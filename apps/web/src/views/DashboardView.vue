@@ -9,8 +9,9 @@ import TransactionSummaryCards from '../components/TransactionSummaryCards.vue'
 import TransactionTable from '../components/TransactionTable.vue'
 import TransactionFormModal from '../components/TransactionFormModal.vue'
 import ExcelImportDialog from '../components/ExcelImportDialog.vue'
+import PeriodMonthPicker, { type PeriodSelection } from '../components/PeriodMonthPicker.vue'
 
-// Toast Notification
+// 1. Toast Notification State
 const toastState = ref<{ show: boolean; type: 'success' | 'error'; message: string }>({
   show: false,
   type: 'success',
@@ -24,13 +25,67 @@ function showToast(type: 'success' | 'error', message: string) {
   }, 4000)
 }
 
-// Filter & Modal State
-const startDate = ref<string>('')
-const endDate = ref<string>('')
+// 2. Filter Periode Bulan/Tahun & Pencarian
+const period = ref<PeriodSelection>({
+  mode: 'all',
+  startYm: '',
+  endYm: '',
+})
 const searchQuery = ref<string>('')
 const showExcelDialog = ref(false)
 const showFormDialog = ref(false)
 const editingRow = ref<MappedTransaction | null>(null)
+
+const monthNamesFull = [
+  'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+  'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
+]
+const monthNamesShort = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun',
+  'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des',
+]
+
+// Konversi 'YYYY-MM' menjadi tanggal awal & tanggal terakhir bulan tersebut
+const dateRangeQuery = computed(() => {
+  if (period.value.mode === 'all' || !period.value.startYm) {
+    return { start_date: undefined, end_date: undefined }
+  }
+
+  const startDate = `${period.value.startYm}-01`
+  const endYm = period.value.endYm || period.value.startYm
+  const [yStr, mStr] = endYm.split('-')
+  const lastDay = new Date(Number(yStr), Number(mStr), 0).getDate()
+  const endDate = `${endYm}-${String(lastDay).padStart(2, '0')}`
+
+  return {
+    start_date: startDate,
+    end_date: endDate,
+  }
+})
+
+// Judul Dinamis Kartu Saldo Kiri (Opsi A)
+const balanceCardTitle = computed(() => {
+  const { mode, startYm, endYm } = period.value
+  if (mode === 'all' || !startYm) {
+    return 'Saldo Kas Akhir Saat Ini'
+  }
+  const [sy, sm] = startYm.split('-')
+  if (mode === 'single' || startYm === endYm) {
+    return `Saldo Kas (${monthNamesFull[Number(sm) - 1]} ${sy})`
+  }
+  const [ey, em] = endYm.split('-')
+  if (sy === ey && sm === '01' && em === '12') {
+    return `Saldo Kas Tahun ${sy} (Jan – Des)`
+  }
+  return `Saldo Kas (${monthNamesShort[Number(sm) - 1]} ${sy} – ${monthNamesShort[Number(em) - 1]} ${ey})`
+})
+
+const balancePeriodSubtitle = computed(() => {
+  if (period.value.mode === 'all') {
+    return 'Akumulasi seluruh buku kas dari awal hingga transaksi terbaru'
+  }
+  return 'Selisih bersih pemasukan dikurangi pengeluaran pada periode terpilih'
+})
 
 function parseItemDetail(row: TransactionRow) {
   const raw = row.source_or_destination || ''
@@ -51,18 +106,18 @@ function parseItemDetail(row: TransactionRow) {
   }
 }
 
-// Fetch Data Transaksi
+// 3. Ambil Data Transaksi dari Backend
 const {
   data: transactions,
   isLoading,
   refetch,
 } = useQuery({
-  queryKey: ['transactions', startDate, endDate],
+  queryKey: ['transactions', dateRangeQuery],
   queryFn: async () => {
     const res = await api.api.transactions.$get({
       query: {
-        start_date: startDate.value || undefined,
-        end_date: endDate.value || undefined,
+        start_date: dateRangeQuery.value.start_date,
+        end_date: dateRangeQuery.value.end_date,
       },
     })
     if (!res.ok) throw new Error('Gagal memuat data transaksi kas')
@@ -71,9 +126,11 @@ const {
   },
 })
 
+// 4. Hitung Saldo Berantai & Filter Pencarian
 const mappedTransactions = computed<MappedTransaction[]>(() => {
   const list = transactions.value || []
   let runningBalance = 0
+  const isAllTime = period.value.mode === 'all'
 
   return list.map((item, idx) => {
     const parsed = parseItemDetail(item)
@@ -85,8 +142,9 @@ const mappedTransactions = computed<MappedTransaction[]>(() => {
       runningBalance -= nominal
     }
 
+    // Jika sedang memfilter bulan/tahun (Opsi A), hitung mutasi berantai khusus periode tampil
     const dbBalance = Number(item.balance_after ?? item.current_balance ?? 0)
-    const finalSaldo = dbBalance !== 0 ? dbBalance : runningBalance
+    const finalSaldo = isAllTime && dbBalance !== 0 ? dbBalance : runningBalance
 
     return {
       ...item,
@@ -111,11 +169,7 @@ const filteredTransactions = computed(() => {
   )
 })
 
-const latestBalance = computed(() => {
-  const list = mappedTransactions.value
-  return list.length === 0 ? 0 : list[list.length - 1].saldo
-})
-
+// 5. Statistik Ringkasan Saldo
 const totalIncome = computed(() =>
   filteredTransactions.value
     .filter((item) => item.type === 'IN')
@@ -128,9 +182,18 @@ const totalExpense = computed(() =>
     .reduce((sum, item) => sum + Number(item.amount || 0), 0)
 )
 
+const latestBalance = computed(() => {
+  if (period.value.mode === 'all') {
+    const list = mappedTransactions.value
+    return list.length === 0 ? 0 : list[list.length - 1].saldo
+  }
+  // Opsi A: Selisih bersih pemasukan & pengeluaran pada periode yang dipilih
+  return totalIncome.value - totalExpense.value
+})
+
+// 6. Aksi-Aksi Halaman
 function resetFilters() {
-  startDate.value = ''
-  endDate.value = ''
+  period.value = { mode: 'all', startYm: '', endYm: '' }
   searchQuery.value = ''
 }
 
@@ -255,35 +318,41 @@ function handleExcelSuccess(msg: string) {
       </div>
     </div>
 
-    <!-- Kartu Ringkasan Saldo -->
+    <!-- Komponen 1: Kartu Ringkasan Saldo -->
     <TransactionSummaryCards
+      :balance-title="balanceCardTitle"
+      :period-subtitle="balancePeriodSubtitle"
       :latest-balance="latestBalance"
       :total-income="totalIncome"
       :total-expense="totalExpense"
     />
 
-    <!-- Baris Filter Tanggal & Pencarian -->
-    <div class="bg-white p-5 rounded-2xl border border-slate-200/90 shadow-2xs">
+    <!-- Baris Filter Bulan/Tahun & Pencarian -->
+    <div class="bg-white p-5 rounded-2xl border border-slate-200/90 shadow-2xs space-y-3.5">
+      <!-- Info Panduan Pemilihan Periode -->
+      <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
+        <div class="flex items-center gap-2 text-xs text-slate-600">
+          <svg class="w-4 h-4 text-emerald-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+          </svg>
+          <span>Lihat saldo dan rekapan transaksi dari bulan atau tahun sebelumnya</span>
+        </div>
+
+        <span
+          v-if="period.mode !== 'all'"
+          class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700"
+        >
+          Filter Periode Aktif
+        </span>
+      </div>
+
       <div class="grid grid-cols-1 sm:grid-cols-12 gap-4 items-end">
-        <div class="sm:col-span-3 flex flex-col gap-1.5">
-          <label class="text-xs font-semibold text-slate-600">Dari Tanggal</label>
-          <input
-            v-model="startDate"
-            type="date"
-            class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
-          />
-        </div>
-
-        <div class="sm:col-span-3 flex flex-col gap-1.5">
-          <label class="text-xs font-semibold text-slate-600">Sampai Tanggal</label>
-          <input
-            v-model="endDate"
-            type="date"
-            class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
-          />
-        </div>
-
         <div class="sm:col-span-5 flex flex-col gap-1.5">
+          <label class="text-xs font-semibold text-slate-600">Pilih Bulan & Tahun</label>
+          <PeriodMonthPicker v-model="period" />
+        </div>
+
+        <div class="sm:col-span-6 flex flex-col gap-1.5">
           <label class="text-xs font-semibold text-slate-600">Cari Nama Barang / Keterangan</label>
           <div class="relative">
             <input
@@ -310,7 +379,7 @@ function handleExcelSuccess(msg: string) {
       </div>
     </div>
 
-    <!-- Tabel & Kartu Mobile Transaksi -->
+    <!-- Komponen 2: Tabel Desktop & Kartu Mobile Transaksi -->
     <TransactionTable
       :transactions="filteredTransactions"
       :is-loading="isLoading"
@@ -318,7 +387,7 @@ function handleExcelSuccess(msg: string) {
       @edit="openEditModal"
     />
 
-    <!-- Modal Tambah / Edit Transaksi -->
+    <!-- Komponen 3: Modal Tambah / Edit Transaksi -->
     <TransactionFormModal
       v-model:visible="showFormDialog"
       :editing-row="editingRow"
