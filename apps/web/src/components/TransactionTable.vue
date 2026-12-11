@@ -13,27 +13,55 @@ const emit = defineEmits<{
   (e: 'edit', row: MappedTransaction): void
 }>()
 
+// Filter Tab Jenis Transaksi di Header Tabel
+const typeFilter = ref<'ALL' | 'IN' | 'OUT'>('ALL')
+
 const currentPage = ref(1)
 const pageSize = ref(15)
 const showPageSizeMenu = ref(false)
 const pageSizeOptions = [15, 30, 50, 100]
 
-// Reset ke halaman 1 otomatis saat daftar transaksi berubah (misal karena filter)
-watch(
-  () => props.transactions.length,
-  () => {
-    currentPage.value = 1
+const counts = computed(() => {
+  let inCount = 0
+  let outCount = 0
+  for (const item of props.transactions) {
+    if (item.type === 'IN') inCount++
+    else outCount++
   }
-)
+  return {
+    all: props.transactions.length,
+    in: inCount,
+    out: outCount,
+  }
+})
+
+const displayTransactions = computed(() => {
+  if (typeFilter.value === 'ALL') return props.transactions
+  return props.transactions.filter((item) => item.type === typeFilter.value)
+})
+
+watch([() => props.transactions.length, typeFilter], () => {
+  currentPage.value = 1
+})
 
 const totalPages = computed(() =>
-  Math.max(1, Math.ceil(props.transactions.length / pageSize.value))
+  Math.max(1, Math.ceil(displayTransactions.value.length / pageSize.value))
 )
 
 const paginatedTransactions = computed(() => {
   const safePage = Math.min(currentPage.value, totalPages.value)
   const start = (safePage - 1) * pageSize.value
-  return props.transactions.slice(start, start + pageSize.value)
+  return displayTransactions.value.slice(start, start + pageSize.value)
+})
+
+const pageTotals = computed(() => {
+  let income = 0
+  let expense = 0
+  for (const row of paginatedTransactions.value) {
+    if (row.type === 'IN') income += Number(row.amount || 0)
+    else expense += Number(row.amount || 0)
+  }
+  return { income, expense }
 })
 
 function selectPageSize(size: number) {
@@ -44,7 +72,82 @@ function selectPageSize(size: number) {
 </script>
 
 <template>
-  <div class="w-full min-w-0 bg-white rounded-2xl border border-slate-200/90 shadow-2xs overflow-hidden">
+  <div class="w-full min-w-0 bg-white rounded-2xl border border-slate-200/90 shadow-xs overflow-hidden">
+    <!-- Toolbar Atas Tabel: Tab Filter Cepat + Info Jumlah Baris -->
+    <div class="px-4 sm:px-5 py-3.5 bg-slate-50/80 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-3">
+      <!-- Segmented Pill Tabs -->
+      <div class="inline-flex items-center p-1 rounded-xl bg-slate-200/70 gap-1">
+        <button
+          type="button"
+          class="px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5"
+          :class="
+            typeFilter === 'ALL'
+              ? 'bg-white text-slate-900 shadow-2xs'
+              : 'text-slate-600 hover:text-slate-900'
+          "
+          @click="typeFilter = 'ALL'"
+        >
+          <span>Semua</span>
+          <span
+            class="px-1.5 py-0.2 rounded-full text-[10px]"
+            :class="typeFilter === 'ALL' ? 'bg-slate-100 text-slate-700' : 'bg-slate-300/60 text-slate-600'"
+          >
+            {{ counts.all }}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          class="px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5"
+          :class="
+            typeFilter === 'IN'
+              ? 'bg-emerald-600 text-white shadow-2xs'
+              : 'text-slate-600 hover:text-emerald-700'
+          "
+          @click="typeFilter = 'IN'"
+        >
+          <span>Pemasukan</span>
+          <span
+            class="px-1.5 py-0.2 rounded-full text-[10px]"
+            :class="typeFilter === 'IN' ? 'bg-emerald-500 text-white' : 'bg-emerald-100 text-emerald-700'"
+          >
+            {{ counts.in }}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          class="px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5"
+          :class="
+            typeFilter === 'OUT'
+              ? 'bg-rose-600 text-white shadow-2xs'
+              : 'text-slate-600 hover:text-rose-700'
+          "
+          @click="typeFilter = 'OUT'"
+        >
+          <span>Pengeluaran</span>
+          <span
+            class="px-1.5 py-0.2 rounded-full text-[10px]"
+            :class="typeFilter === 'OUT' ? 'bg-rose-500 text-white' : 'bg-rose-100 text-rose-700'"
+          >
+            {{ counts.out }}
+          </span>
+        </button>
+      </div>
+
+      <!-- Legenda Indikator Warna -->
+      <div class="hidden sm:flex items-center gap-4 text-xs text-slate-500">
+        <span class="inline-flex items-center gap-1.5">
+          <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
+          Kas Masuk
+        </span>
+        <span class="inline-flex items-center gap-1.5">
+          <span class="w-2 h-2 rounded-full bg-rose-500"></span>
+          Kas Keluar
+        </span>
+      </div>
+    </div>
+
     <!-- 1. TAMPILAN MOBILE (< 768px) -->
     <div class="md:hidden divide-y divide-slate-200">
       <div v-if="isLoading" class="p-8 text-center text-sm text-slate-400">
@@ -55,31 +158,39 @@ function selectPageSize(size: number) {
         v-else-if="paginatedTransactions.length === 0"
         class="p-8 text-center text-sm text-slate-400"
       >
-        Belum ada data transaksi kas.
+        Tidak ada transaksi yang sesuai filter.
       </div>
 
       <div
         v-else
         v-for="row in paginatedTransactions"
         :key="'m-' + row.id"
-        class="p-4 space-y-2.5 hover:bg-slate-50 transition"
+        class="p-4 space-y-2.5 border-l-4 transition"
+        :class="
+          row.type === 'IN'
+            ? 'border-l-emerald-500 hover:bg-emerald-50/30'
+            : 'border-l-rose-500 bg-rose-50/15 hover:bg-rose-50/30'
+        "
       >
         <div class="flex items-center justify-between gap-2">
           <div class="flex items-center gap-2 text-xs text-slate-500">
-            <span class="font-semibold text-slate-700">#{{ row.row_no }}</span>
+            <span class="font-bold text-slate-700">#{{ row.row_no }}</span>
             <span>•</span>
-            <span>{{ formatDate(row.transaction_date) }}</span>
+            <span class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 font-medium">
+              {{ formatDate(row.transaction_date) }}
+            </span>
           </div>
 
           <div class="flex items-center gap-2">
             <span
-              class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium"
+              class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold"
               :class="
                 row.type === 'IN'
                   ? 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/20'
                   : 'bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-600/20'
               "
             >
+              <span class="w-1.5 h-1.5 rounded-full" :class="row.type === 'IN' ? 'bg-emerald-500' : 'bg-rose-500'"></span>
               {{ row.type === 'IN' ? 'Pemasukan' : 'Pengeluaran' }}
             </span>
 
@@ -101,14 +212,17 @@ function selectPageSize(size: number) {
           <p class="font-semibold text-slate-800 text-sm leading-snug">
             {{ row.nama_barang }}
           </p>
-          <p class="text-xs text-slate-500 mt-0.5">
-            {{ formatRupiah(row.harga_satuan) }} × {{ row.jml }} unit
+          <p class="text-xs text-slate-500 mt-0.5 tabular-nums">
+            {{ formatRupiah(row.harga_satuan) }} × <span class="font-semibold text-slate-700">{{ row.jml }}</span> unit
+          </p>
+          <p v-if="row.notes" class="text-[11px] text-slate-400 italic mt-1">
+            Catatan: {{ row.notes }}
           </p>
         </div>
 
-        <div class="pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
+        <div class="pt-2 border-t border-slate-100 flex items-center justify-between text-xs tabular-nums">
           <div>
-            <span class="text-slate-400 block">Total Harga</span>
+            <span class="text-slate-400 block text-[11px]">Total Harga</span>
             <span
               class="font-bold text-sm"
               :class="row.type === 'IN' ? 'text-emerald-600' : 'text-rose-600'"
@@ -118,8 +232,8 @@ function selectPageSize(size: number) {
           </div>
 
           <div class="text-right">
-            <span class="text-slate-400 block">Saldo</span>
-            <span class="font-bold text-slate-800 text-sm">
+            <span class="text-slate-400 block text-[11px]">Saldo Berantai</span>
+            <span class="font-bold text-slate-900 text-sm">
               {{ formatRupiah(row.saldo) }}
             </span>
           </div>
@@ -131,80 +245,122 @@ function selectPageSize(size: number) {
     <div class="hidden md:block w-full overflow-x-auto">
       <table class="w-full text-left border-collapse text-sm">
         <thead>
-          <tr class="bg-slate-800 text-white text-xs uppercase tracking-wider">
-            <th class="px-4 py-3.5 font-semibold w-14">No</th>
+          <tr class="bg-linear-to-r from-slate-900 via-slate-800 to-slate-900 text-slate-100 text-[11px] uppercase tracking-wider">
+            <th class="px-4 py-3.5 font-semibold w-14 text-center">No</th>
             <th class="px-4 py-3.5 font-semibold whitespace-nowrap">Tanggal</th>
-            <th class="px-4 py-3.5 font-semibold min-w-52">Nama Barang</th>
+            <th class="px-4 py-3.5 font-semibold min-w-56">Nama Barang / Keperluan</th>
             <th class="px-4 py-3.5 font-semibold text-right whitespace-nowrap">Harga Satuan</th>
-            <th class="px-4 py-3.5 font-semibold text-center w-16">Jml</th>
+            <th class="px-4 py-3.5 font-semibold text-center w-20">Jml</th>
             <th class="px-4 py-3.5 font-semibold text-right whitespace-nowrap">Total Harga</th>
-            <th class="px-4 py-3.5 font-semibold text-center w-28">Jenis</th>
+            <th class="px-4 py-3.5 font-semibold text-center w-32">Jenis</th>
             <th class="px-4 py-3.5 font-semibold text-right whitespace-nowrap">Saldo</th>
             <th v-if="canEdit" class="px-4 py-3.5 font-semibold text-center w-20">Aksi</th>
           </tr>
         </thead>
 
-        <tbody class="divide-y divide-slate-200">
-          <tr v-if="isLoading">
-            <td :colspan="canEdit ? 9 : 8" class="px-4 py-12 text-center text-slate-500">
-              Memuat data rekapan kas...
+        <tbody class="divide-y divide-slate-100">
+          <!-- Skeleton Loading -->
+          <tr v-if="isLoading" v-for="n in 5" :key="'skel-' + n" class="animate-pulse">
+            <td :colspan="canEdit ? 9 : 8" class="px-4 py-3.5">
+              <div class="h-4 bg-slate-100 rounded-md w-full"></div>
             </td>
           </tr>
 
+          <!-- Empty State -->
           <tr v-else-if="paginatedTransactions.length === 0">
-            <td :colspan="canEdit ? 9 : 8" class="px-4 py-12 text-center text-slate-500">
-              Belum ada catatan transaksi kas jurusan TKJ.
+            <td :colspan="canEdit ? 9 : 8" class="px-4 py-14 text-center">
+              <div class="inline-flex flex-col items-center gap-2 text-slate-400">
+                <svg class="w-8 h-8 text-slate-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                </svg>
+                <span class="text-sm font-medium text-slate-500">Tidak ada data transaksi yang cocok</span>
+                <span class="text-xs">Coba ubah filter jenis transaksi atau periode bulan/tahun</span>
+              </div>
             </td>
           </tr>
 
+          <!-- Baris Data Interaktif -->
           <tr
             v-else
             v-for="row in paginatedTransactions"
             :key="row.id"
-            class="hover:bg-slate-50/90 transition-colors"
+            class="group transition-colors duration-150 border-l-4"
+            :class="
+              row.type === 'IN'
+                ? 'border-l-emerald-500/70 hover:bg-emerald-50/40'
+                : 'border-l-rose-500 bg-rose-50/20 hover:bg-rose-50/50'
+            "
           >
-            <td class="px-4 py-3 text-slate-500 font-medium">{{ row.row_no }}</td>
-            <td class="px-4 py-3 text-slate-700 whitespace-nowrap">
-              {{ formatDate(row.transaction_date) }}
+            <td class="px-4 py-3 text-center">
+              <span class="inline-flex items-center justify-center w-6 h-6 rounded-md bg-slate-100 text-slate-600 text-xs font-semibold tabular-nums group-hover:bg-white">
+                {{ row.row_no }}
+              </span>
             </td>
+
+            <td class="px-4 py-3 whitespace-nowrap">
+              <span class="inline-flex items-center px-2.5 py-1 rounded-md bg-slate-100/80 text-slate-700 text-xs font-medium tabular-nums group-hover:bg-white">
+                {{ formatDate(row.transaction_date) }}
+              </span>
+            </td>
+
             <td class="px-4 py-3">
-              <div class="font-medium text-slate-800">{{ row.nama_barang }}</div>
-              <div v-if="row.notes" class="text-xs text-slate-400 mt-0.5">
-                Catatan: {{ row.notes }}
+              <div class="font-semibold text-slate-800 group-hover:text-slate-950 transition-colors">
+                {{ row.nama_barang }}
+              </div>
+              <div v-if="row.notes" class="text-xs text-slate-400 mt-0.5 flex items-center gap-1">
+                <span>•</span>
+                <span>{{ row.notes }}</span>
               </div>
             </td>
-            <td class="px-4 py-3 text-slate-600 text-right whitespace-nowrap">
+
+            <td class="px-4 py-3 text-slate-600 text-right whitespace-nowrap tabular-nums">
               {{ formatRupiah(row.harga_satuan) }}
             </td>
-            <td class="px-4 py-3 text-slate-700 text-center font-medium">
-              {{ row.jml }}
+
+            <td class="px-4 py-3 text-center">
+              <span class="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-xs font-semibold tabular-nums">
+                {{ row.jml }}×
+              </span>
             </td>
+
             <td
-              class="px-4 py-3 font-semibold text-right whitespace-nowrap"
+              class="px-4 py-3 font-bold text-right whitespace-nowrap tabular-nums"
               :class="row.type === 'IN' ? 'text-emerald-600' : 'text-rose-600'"
             >
-              {{ formatRupiah(row.amount) }}
+              {{ row.type === 'IN' ? '+' : '-' }} {{ formatRupiah(row.amount) }}
             </td>
+
             <td class="px-4 py-3 text-center">
               <span
-                class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold"
+                class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold"
                 :class="
                   row.type === 'IN'
-                    ? 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/20'
-                    : 'bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-600/20'
+                    ? 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/25'
+                    : 'bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-600/25'
                 "
               >
+                <span
+                  class="w-1.5 h-1.5 rounded-full"
+                  :class="row.type === 'IN' ? 'bg-emerald-500' : 'bg-rose-500'"
+                ></span>
                 {{ row.type === 'IN' ? 'Pemasukan' : 'Pengeluaran' }}
               </span>
             </td>
-            <td class="px-4 py-3 font-bold text-slate-900 text-right whitespace-nowrap">
-              {{ formatRupiah(row.saldo) }}
+
+            <td class="px-4 py-3 text-right whitespace-nowrap tabular-nums">
+              <span
+                class="font-bold px-2.5 py-1 rounded-lg"
+                :class="row.saldo < 0 ? 'bg-rose-50 text-rose-700' : 'bg-slate-100/80 text-slate-900 group-hover:bg-white'"
+              >
+                {{ formatRupiah(row.saldo) }}
+              </span>
             </td>
+
             <td v-if="canEdit" class="px-4 py-3 text-center">
               <button
                 type="button"
                 title="Edit Transaksi"
-                class="p-1.5 text-slate-500 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg transition cursor-pointer"
+                class="p-1.5 rounded-lg border border-transparent text-slate-400 hover:text-emerald-700 hover:bg-emerald-50 hover:border-emerald-200 transition cursor-pointer"
                 @click="emit('edit', row)"
               >
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -214,13 +370,36 @@ function selectPageSize(size: number) {
             </td>
           </tr>
         </tbody>
+
+        <!-- Ringkasan Subtotal Halaman Aktif -->
+        <tfoot v-if="!isLoading && paginatedTransactions.length > 0">
+          <tr class="bg-slate-50 border-t-2 border-slate-200 text-xs font-semibold text-slate-600">
+            <td :colspan="5" class="px-4 py-3 text-right uppercase tracking-wider text-slate-500">
+              Subtotal Halaman Ini ({{ paginatedTransactions.length }} baris):
+            </td>
+            <td class="px-4 py-3 text-right whitespace-nowrap tabular-nums space-y-0.5">
+              <div v-if="pageTotals.income > 0" class="text-emerald-600">
+                + {{ formatRupiah(pageTotals.income) }}
+              </div>
+              <div v-if="pageTotals.expense > 0" class="text-rose-600">
+                - {{ formatRupiah(pageTotals.expense) }}
+              </div>
+            </td>
+            <td :colspan="canEdit ? 3 : 2" class="px-4 py-3 text-right text-slate-500 tabular-nums">
+              Saldo Akhir Halaman:
+              <span class="font-bold text-slate-900 ml-1">
+                {{ formatRupiah(paginatedTransactions[paginatedTransactions.length - 1].saldo) }}
+              </span>
+            </td>
+          </tr>
+        </tfoot>
       </table>
     </div>
 
     <!-- Paginator Footer -->
     <div
-      v-if="transactions.length > 0"
-      class="px-5 py-3.5 border-t border-slate-200 bg-slate-50/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm text-slate-600"
+      v-if="displayTransactions.length > 0"
+      class="px-5 py-3.5 border-t border-slate-200 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm text-slate-600"
     >
       <div class="flex items-center gap-2">
         <span>Menampilkan</span>
@@ -228,7 +407,7 @@ function selectPageSize(size: number) {
         <div class="relative inline-block">
           <button
             type="button"
-            class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-300 bg-white text-slate-700 text-xs font-medium hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 transition cursor-pointer"
+            class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 transition cursor-pointer"
             @click="showPageSizeMenu = !showPageSizeMenu"
           >
             <span>{{ pageSize }}</span>
@@ -258,7 +437,7 @@ function selectPageSize(size: number) {
           </div>
         </div>
 
-        <span>dari <strong>{{ transactions.length }}</strong> transaksi</span>
+        <span>dari <strong>{{ displayTransactions.length }}</strong> transaksi</span>
       </div>
 
       <div class="flex items-center gap-1.5">
