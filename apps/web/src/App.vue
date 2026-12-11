@@ -31,7 +31,7 @@ function handleLogout() {
       v-if="!isLoginPage && currentUser"
       class="bg-white border-b border-slate-200 sticky top-0 z-30"
     >
-      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+      <div class="w-full px-4 sm:px-6 lg:px-10 h-16 flex items-center justify-between gap-4">
         <!-- Logo & Menu Navigasi -->
         <div class="flex items-center gap-6">
           <router-link to="/" class="flex items-center gap-2.5 text-slate-900 font-bold text-lg">

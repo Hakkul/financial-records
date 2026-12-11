@@ -72,7 +72,7 @@ async function handleRoleChange(userId: string, role: 'super_admin' | 'admin' | 
 </script>
 
 <template>
-  <div class="max-w-5xl mx-auto px-4 py-6 flex flex-col gap-5">
+  <div class="w-full px-4 sm:px-6 lg:px-10 py-8 space-y-6">
     <div class="flex items-center justify-between">
       <div>
         <h1 class="text-xl font-bold text-slate-800">Kelola Pengguna & Hak Akses</h1>

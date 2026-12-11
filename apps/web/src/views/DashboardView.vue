@@ -300,7 +300,7 @@ function handleExcelSuccess(msg: string) {
 </script>
 
 <template>
-  <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
+  <div class="w-full px-4 sm:px-6 lg:px-10 py-8 space-y-6">
     <!-- Toast Notification -->
     <Teleport to="body">
       <div
