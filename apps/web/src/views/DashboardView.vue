@@ -3,10 +3,9 @@ import { ref, computed } from 'vue'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/vue-query'
 import * as XLSX from 'xlsx'
 import { api } from '../lib/api'
-import { isAdminOrAbove } from '../lib/auth'
+import { isAdminOrAbove, currentUser } from '../lib/auth'
 import { formatRupiah, formatDate } from '../lib/format'
 import ExcelImportDialog from '../components/ExcelImportDialog.vue'
-import { currentUser } from '../lib/auth'
 
 type TransactionRow = {
   id: number
@@ -297,6 +296,15 @@ const saveMutation = useMutation({
 const canEdit = computed(
   () => currentUser.value?.role === 'admin' || currentUser.value?.role === 'super_admin'
 )
+
+const showPageSizeMenu = ref(false)
+const pageSizeOptions = [15, 30, 50, 100]
+
+function selectPageSize(size: number) {
+  pageSize.value = size
+  currentPage.value = 1
+  showPageSizeMenu.value = false
+}
 
 function handleExcelSuccess(msg: string) {
   showToast('success', msg)
@@ -664,16 +672,41 @@ function handleExcelSuccess(msg: string) {
       >
         <div class="flex items-center gap-2">
           <span>Menampilkan</span>
-          <select
-            v-model.number="pageSize"
-            class="px-2 py-1 rounded-md border border-slate-300 bg-white text-slate-700 text-xs focus:outline-none"
-            @change="currentPage = 1"
-          >
-            <option :value="15">15</option>
-            <option :value="30">30</option>
-            <option :value="50">50</option>
-            <option :value="100">100</option>
-          </select>
+
+          <!-- Dropdown Kustom Pengganti <select> -->
+          <div class="relative inline-block">
+            <button
+              type="button"
+              class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-300 bg-white text-slate-700 text-xs font-medium hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 transition cursor-pointer"
+              @click="showPageSizeMenu = !showPageSizeMenu"
+            >
+              <span>{{ pageSize }}</span>
+              <svg class="w-3.5 h-3.5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
+              </svg>
+            </button>
+
+            <div
+              v-if="showPageSizeMenu"
+              class="absolute left-0 bottom-full mb-1.5 w-20 rounded-xl bg-white shadow-lg border border-slate-200 py-1 z-30"
+            >
+              <button
+                v-for="size in pageSizeOptions"
+                :key="size"
+                type="button"
+                class="w-full text-left px-3 py-1.5 text-xs transition cursor-pointer"
+                :class="
+                  pageSize === size
+                    ? 'bg-emerald-600 text-white font-semibold'
+                    : 'text-slate-700 hover:bg-slate-100'
+                "
+                @click="selectPageSize(size)"
+              >
+                {{ size }}
+              </button>
+            </div>
+          </div>
+
           <span>dari <strong>{{ filteredTransactions.length }}</strong> transaksi</span>
         </div>
 
