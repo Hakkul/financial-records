@@ -16,13 +16,17 @@ async function handleLogin() {
   isLoading.value = true
 
   try {
-    const res = await api.api.auth.login.$post({
-      json: {
-        email: email.value.trim(),
-        password: password.value,
-      },
-    })
+    const rawInput = email.value.trim().toLowerCase()
+    const resolvedEmail = rawInput.includes('@')
+    ? rawInput
+    : `${rawInput}@gmail.com`
 
+    const res = await api.api.auth.login.$post({
+    json: {
+      email: resolvedEmail,
+      password: password.value,
+    },
+})
     const data = (await res.json()) as any
     if (!res.ok) {
       throw new Error(data?.error || 'Email atau password salah')
@@ -72,16 +76,17 @@ async function handleLogin() {
 
         <!-- Form Input (sesuaikan nama handler & v-model Anda jika berbeda) -->
         <form class="space-y-5" @submit.prevent="handleLogin">
-          <div class="space-y-2">
-            <label class="block text-sm font-semibold text-slate-700">Email</label>
-            <input
-              v-model="email"
-              type="email"
-              required
-              placeholder="nama@gmail.com"
-              class="w-full px-4 py-3 rounded-xl border border-slate-300 text-base text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 focus:border-emerald-600 transition"
-            />
-          </div>
+        <div class="space-y-2">
+        <label class="block text-sm font-semibold text-slate-700">Nama / Username</label>
+        <input
+          v-model="email"
+          type="text"
+          required
+          autocomplete="username"
+          placeholder="Contoh: admintkj"
+          class="w-full px-4 py-3 rounded-xl border border-slate-300 text-base text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 focus:border-emerald-600 transition"
+        />
+      </div>
 
           <div class="space-y-2">
             <label class="block text-sm font-semibold text-slate-700">Password</label>
