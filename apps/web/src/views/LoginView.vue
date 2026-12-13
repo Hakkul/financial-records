@@ -124,7 +124,7 @@ async function handleLogin() {
           </svg>
         </div>
         <div>
-          <span class="text-xl font-bold tracking-tight block">Kas Jurusan TKJ</span>
+          <span class="text-xl font-bold tracking-tight block">Kas TKJ SMK DARUT TAQWA</span>
           <span class="text-xs text-emerald-200/80 font-medium">Teknik Komputer dan Jaringan</span>
         </div>
       </div>
