@@ -11,6 +11,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'edit', row: MappedTransaction): void
+  (e: 'receipt', row: MappedTransaction): void
 }>()
 
 const typeFilter = ref<'ALL' | 'IN' | 'OUT'>('ALL')
@@ -67,6 +68,17 @@ function selectPageSize(size: number) {
   pageSize.value = size
   currentPage.value = 1
   showPageSizeMenu.value = false
+}
+
+function extractReceiptUrl(notes?: string | null): string | null {
+  if (!notes) return null
+  const match = notes.match(/\[BUKTI:(https?:\/\/[^\]]+)\]/)
+  return match ? match[1] : null
+}
+
+function cleanDisplayNotes(notes?: string | null): string {
+  if (!notes) return ''
+  return notes.replace(/\[BUKTI:https?:\/\/[^\]]+\]/g, '').trim()
 }
 </script>
 
@@ -178,7 +190,7 @@ function selectPageSize(size: number) {
             </span>
           </div>
 
-          <div class="flex items-center gap-2">
+          <div class="flex items-center gap-1.5">
             <span
               class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold"
               :class="
@@ -190,6 +202,16 @@ function selectPageSize(size: number) {
               <span class="w-1.5 h-1.5 rounded-full" :class="row.type === 'IN' ? 'bg-emerald-500' : 'bg-rose-500'"></span>
               {{ row.type === 'IN' ? 'Pemasukan' : 'Pengeluaran' }}
             </span>
+
+            <button
+              v-if="row.type === 'OUT'"
+              type="button"
+              title="Export Struk / Nota"
+              class="px-2 py-1 rounded-lg text-[11px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 transition cursor-pointer"
+              @click="emit('receipt', row)"
+            >
+              🧾 Struk
+            </button>
 
             <button
               v-if="canEdit"
@@ -212,9 +234,25 @@ function selectPageSize(size: number) {
           <p class="text-xs text-slate-500 mt-0.5 tabular-nums">
             {{ formatRupiah(row.harga_satuan) }} × <span class="font-semibold text-slate-700">{{ row.jml }}</span> unit
           </p>
-          <p v-if="row.notes" class="text-[11px] text-slate-400 italic mt-1">
-            Catatan: {{ row.notes }}
-          </p>
+
+          <div
+            v-if="cleanDisplayNotes(row.notes) || extractReceiptUrl(row.notes)"
+            class="mt-1.5 flex flex-wrap items-center gap-2"
+          >
+            <span v-if="cleanDisplayNotes(row.notes)" class="text-[11px] text-slate-400 italic">
+              Catatan: {{ cleanDisplayNotes(row.notes) }}
+            </span>
+
+            <a
+              v-if="extractReceiptUrl(row.notes)"
+              :href="extractReceiptUrl(row.notes)!"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-50 text-sky-700 hover:bg-sky-100 border border-sky-200 text-[11px] font-semibold transition"
+            >
+              <span>📎 Lihat Bukti Drive</span>
+            </a>
+          </div>
         </div>
 
         <div class="pt-2 border-t border-slate-100 flex items-center justify-between text-xs tabular-nums">
@@ -242,7 +280,6 @@ function selectPageSize(size: number) {
     <div class="hidden md:block w-full overflow-x-auto">
       <table class="w-full text-left border-collapse text-sm">
         <thead>
-          <!-- Header Tabel Bernuansa Emerald Lembut agar Sinkron dengan Tema Dashboard -->
           <tr class="bg-emerald-50/80 text-emerald-950 border-y border-emerald-200/80 text-[11px] font-bold uppercase tracking-wider">
             <th class="px-4 py-3.5 w-14 text-center">No</th>
             <th class="px-4 py-3.5 w-32 whitespace-nowrap">Tanggal</th>
@@ -252,21 +289,21 @@ function selectPageSize(size: number) {
             <th class="px-4 py-3.5 text-right whitespace-nowrap">Total Harga</th>
             <th class="px-4 py-3.5 text-center w-32">Jenis</th>
             <th class="px-4 py-3.5 text-right whitespace-nowrap">Saldo</th>
-            <th v-if="canEdit" class="px-4 py-3.5 text-center w-20">Aksi</th>
+            <th class="px-4 py-3.5 text-center w-28">Aksi</th>
           </tr>
         </thead>
 
         <tbody class="divide-y divide-slate-100">
           <!-- Skeleton Loading -->
           <tr v-if="isLoading" v-for="n in 5" :key="'skel-' + n" class="animate-pulse">
-            <td :colspan="canEdit ? 9 : 8" class="px-4 py-3.5">
+            <td colspan="9" class="px-4 py-3.5">
               <div class="h-4 bg-slate-100 rounded-md w-full"></div>
             </td>
           </tr>
 
           <!-- Empty State -->
           <tr v-else-if="paginatedTransactions.length === 0">
-            <td :colspan="canEdit ? 9 : 8" class="px-4 py-14 text-center">
+            <td colspan="9" class="px-4 py-14 text-center">
               <div class="inline-flex flex-col items-center gap-2 text-slate-400">
                 <svg class="w-8 h-8 text-slate-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
@@ -305,9 +342,23 @@ function selectPageSize(size: number) {
               <div class="font-semibold text-slate-800 group-hover:text-slate-950 transition-colors">
                 {{ row.nama_barang }}
               </div>
-              <div v-if="row.notes" class="text-xs text-slate-400 mt-0.5 flex items-center gap-1">
-                <span>•</span>
-                <span>{{ row.notes }}</span>
+              <div
+                v-if="cleanDisplayNotes(row.notes) || extractReceiptUrl(row.notes)"
+                class="mt-1 flex flex-wrap items-center gap-2"
+              >
+                <span v-if="cleanDisplayNotes(row.notes)" class="text-xs text-slate-400">
+                  • {{ cleanDisplayNotes(row.notes) }}
+                </span>
+
+                <a
+                  v-if="extractReceiptUrl(row.notes)"
+                  :href="extractReceiptUrl(row.notes)!"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-50 text-sky-700 hover:bg-sky-100 border border-sky-200 text-[11px] font-semibold transition"
+                >
+                  <span>📎 Lihat Bukti Drive</span>
+                </a>
               </div>
             </td>
 
@@ -354,17 +405,30 @@ function selectPageSize(size: number) {
               </span>
             </td>
 
-            <td v-if="canEdit" class="px-4 py-3 text-center">
-              <button
-                type="button"
-                title="Edit Transaksi"
-                class="p-1.5 rounded-lg border border-transparent text-slate-400 hover:text-emerald-700 hover:bg-emerald-50 hover:border-emerald-200 transition cursor-pointer"
-                @click="emit('edit', row)"
-              >
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
-                </svg>
-              </button>
+            <td class="px-4 py-3 text-center">
+              <div class="inline-flex items-center justify-center gap-1.5">
+                <button
+                  v-if="row.type === 'OUT'"
+                  type="button"
+                  title="Export Struk / Nota"
+                  class="px-2 py-1 rounded-lg text-[11px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 transition cursor-pointer"
+                  @click="emit('receipt', row)"
+                >
+                  🧾 Struk
+                </button>
+
+                <button
+                  v-if="canEdit"
+                  type="button"
+                  title="Edit Transaksi"
+                  class="p-1.5 rounded-lg border border-transparent text-slate-400 hover:text-emerald-700 hover:bg-emerald-50 hover:border-emerald-200 transition cursor-pointer"
+                  @click="emit('edit', row)"
+                >
+                  <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
+                  </svg>
+                </button>
+              </div>
             </td>
           </tr>
         </tbody>
@@ -372,7 +436,7 @@ function selectPageSize(size: number) {
         <!-- Ringkasan Subtotal Halaman Aktif -->
         <tfoot v-if="!isLoading && paginatedTransactions.length > 0">
           <tr class="bg-emerald-50/40 border-t-2 border-emerald-100 text-xs font-semibold text-slate-600">
-            <td :colspan="5" class="px-4 py-3 text-right uppercase tracking-wider text-slate-500">
+            <td colspan="5" class="px-4 py-3 text-right uppercase tracking-wider text-slate-500">
               Subtotal Halaman Ini ({{ paginatedTransactions.length }} baris):
             </td>
             <td class="px-4 py-3 text-right whitespace-nowrap tabular-nums space-y-0.5">
@@ -383,7 +447,7 @@ function selectPageSize(size: number) {
                 - {{ formatRupiah(pageTotals.expense) }}
               </div>
             </td>
-            <td :colspan="canEdit ? 3 : 2" class="px-4 py-3 text-right text-slate-500 tabular-nums">
+            <td colspan="3" class="px-4 py-3 text-right text-slate-500 tabular-nums">
               Saldo Akhir Halaman:
               <span class="font-bold text-emerald-950 ml-1">
                 {{ formatRupiah(paginatedTransactions[paginatedTransactions.length - 1].saldo) }}
