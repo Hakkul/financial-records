@@ -1,10 +1,17 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
-import { useMutation, useQueryClient } from '@tanstack/vue-query'
+import { useQueryClient } from '@tanstack/vue-query'
 import { api } from '../lib/api'
 import { currentUser } from '../lib/auth'
 import { formatRupiah } from '../lib/format'
 import type { MappedTransaction } from '../types/transaction'
+
+export interface ItemDraft {
+  id: string
+  nama_barang: string
+  harga_satuan: number | null
+  jml: number
+}
 
 const props = defineProps<{
   visible: boolean
@@ -18,99 +25,256 @@ const emit = defineEmits<{
 }>()
 
 const queryClient = useQueryClient()
+const isSubmitting = ref(false)
+const submitProgress = ref('')
 
-const formDate = ref<string>(new Date().toISOString().split('T')[0])
-const formType = ref<'IN' | 'OUT'>('IN')
-const formNamaBarang = ref('')
-const formHargaSatuan = ref<number | null>(null)
-const formJml = ref<number>(1)
-const formNotes = ref('')
+// Form Header Umum
+const transactionDate = ref<string>(new Date().toISOString().split('T')[0])
+const transactionType = ref<'IN' | 'OUT'>('OUT')
+const storeOrNotes = ref<string>('')
 
-// Isi form otomatis setiap kali modal dibuka (mode Tambah vs Edit)
+// Daftar Barang Multi-Item
+const items = ref<ItemDraft[]>([])
+
+// Penyesuaian Belanja Marketplace (Ongkir & Diskon)
+const shippingAndFee = ref<number | null>(null)
+const discountAmount = ref<number | null>(null)
+
+// Ambil nama penginput dari user yang sedang login
+const actorName = computed(() => {
+  const user = currentUser?.value as any
+  if (!user) return 'Admin TKJ'
+  const rawName = user.full_name || user.name || user.email || 'Admin TKJ'
+  return String(rawName).split('@')[0]
+})
+
+function createEmptyItem(): ItemDraft {
+  return {
+    id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now() + Math.random()),
+    nama_barang: '',
+    harga_satuan: null,
+    jml: 1,
+  }
+}
+
 watch(
   () => props.visible,
   (isOpen) => {
     if (!isOpen) return
+
+    submitProgress.value = ''
     if (props.editingRow) {
-      formDate.value = props.editingRow.transaction_date
-      formType.value = props.editingRow.type
-      formNamaBarang.value = props.editingRow.nama_barang
-      formHargaSatuan.value = Number(props.editingRow.harga_satuan)
-      formJml.value = Number(props.editingRow.jml) || 1
-      formNotes.value = props.editingRow.notes || ''
+      // Mode Edit Transaksi Satuan
+      transactionDate.value = props.editingRow.transaction_date
+      transactionType.value = props.editingRow.type
+      storeOrNotes.value = props.editingRow.notes || ''
+      items.value = [
+        {
+          id: String(props.editingRow.id),
+          nama_barang: props.editingRow.nama_barang,
+          harga_satuan: props.editingRow.harga_satuan,
+          jml: props.editingRow.jml,
+        },
+      ]
+      shippingAndFee.value = null
+      discountAmount.value = null
     } else {
-      formDate.value = new Date().toISOString().split('T')[0]
-      formType.value = 'IN'
-      formNamaBarang.value = ''
-      formHargaSatuan.value = null
-      formJml.value = 1
-      formNotes.value = ''
+      // Mode Tambah Transaksi Baru (Bisa Banyak Item)
+      transactionDate.value = new Date().toISOString().split('T')[0]
+      transactionType.value = 'OUT'
+      storeOrNotes.value = ''
+      items.value = [createEmptyItem()]
+      shippingAndFee.value = null
+      discountAmount.value = null
     }
   }
 )
 
-const formTotalHarga = computed(() => {
-  const harga = Number(formHargaSatuan.value) || 0
-  const jml = Number(formJml.value) || 1
-  return harga * jml
+function addItemRow() {
+  items.value.push(createEmptyItem())
+}
+
+function removeItemRow(index: number) {
+  if (items.value.length <= 1) return
+  items.value.splice(index, 1)
+}
+
+// Perhitungan Otomatis
+const itemsSubtotal = computed(() =>
+  items.value.reduce((sum, item) => {
+    const price = Number(item.harga_satuan || 0)
+    const qty = Number(item.jml || 0)
+    return sum + price * qty
+  }, 0)
+)
+
+const grandTotal = computed(() => {
+  const fee = Number(shippingAndFee.value || 0)
+  const disc = Number(discountAmount.value || 0)
+  if (transactionType.value === 'IN') {
+    return itemsSubtotal.value
+  }
+  return itemsSubtotal.value + fee - disc
 })
 
-const saveMutation = useMutation({
-  mutationFn: async () => {
-    if (!formDate.value) throw new Error('Tanggal transaksi wajib diisi')
-    if (!formNamaBarang.value.trim()) throw new Error('Nama barang / keperluan wajib diisi')
-    if (!formHargaSatuan.value || formHargaSatuan.value <= 0) {
-      throw new Error('Harga satuan harus lebih dari 0')
-    }
-    if (!formJml.value || formJml.value <= 0) {
-      throw new Error('Jumlah (Jml) minimal 1')
-    }
-
-    const nama = formNamaBarang.value.trim()
-    const formattedSource =
-      formJml.value > 1 || formHargaSatuan.value > 0
-        ? `${nama} (${formJml.value} x ${formatRupiah(formHargaSatuan.value)})`
-        : nama
-
-const payload = {
-      transaction_date: formDate.value,
-      actor_name: currentUser.value?.full_name || currentUser.value?.email || 'Admin Kas TKJ',
-      type: formType.value,
-      source_or_destination: formattedSource,
-      amount: formTotalHarga.value,
-      notes: formNotes.value.trim() || null,
-    }
-
-    if (props.editingRow) {
-      const res = await api.api.transactions[':id'].$put({
-        param: { id: String(props.editingRow.id) },
-        json: payload,
-      })
-      const resData = (await res.json()) as any
-      if (!res.ok) throw new Error(resData?.error || 'Gagal memperbarui transaksi')
-      return resData
-    } else {
-      const res = await api.api.transactions.$post({
-        json: payload,
-      })
-      const resData = (await res.json()) as any
-      if (!res.ok) throw new Error(resData?.error || 'Gagal mencatat transaksi')
-      return resData
-    }
-  },
-  onSuccess: (resData) => {
-    emit('update:visible', false)
-    emit('success', resData?.message || 'Data kas berhasil disimpan')
-    queryClient.invalidateQueries({ queryKey: ['transactions'] })
-  },
-  onError: (err: any) => {
-    emit('error', err.message || 'Terjadi kesalahan pada server')
-  },
-})
+function generateBatchCode(): string {
+  const datePart = transactionDate.value.replace(/-/g, '')
+  const randPart = Math.random().toString(36).substring(2, 6).toUpperCase()
+  return `NOTA-${datePart}-${randPart}`
+}
 
 function closeModal() {
-  if (saveMutation.isPending.value) return
+  if (isSubmitting.value) return
   emit('update:visible', false)
+}
+
+async function handleSubmit() {
+  const validItems = items.value.filter((it) => it.nama_barang.trim() !== '')
+  if (validItems.length === 0) {
+    emit('error', 'Minimal isi 1 nama barang atau keperluan transaksi.')
+    return
+  }
+
+  for (let i = 0; i < validItems.length; i++) {
+    const it = validItems[i]
+    if (!it.harga_satuan || it.harga_satuan <= 0 || !it.jml || it.jml <= 0) {
+      emit('error', `Harga satuan dan jumlah pada baris ke-${i + 1} (${it.nama_barang}) harus lebih dari 0.`)
+      return
+    }
+  }
+
+  if (grandTotal.value < 0) {
+    emit('error', 'Potongan/voucher tidak boleh lebih besar dari total belanja.')
+    return
+  }
+
+  isSubmitting.value = true
+
+  try {
+    // 1. Jika Mode Edit Baris Tunggal
+    if (props.editingRow) {
+      const target = validItems[0]
+      const totalAmount = Number(target.harga_satuan) * Number(target.jml)
+      const formattedSource =
+        target.jml > 1
+          ? `${target.nama_barang.trim()} (${target.jml} x Rp ${Number(target.harga_satuan).toLocaleString('id-ID')})`
+          : target.nama_barang.trim()
+
+      const res = await (api.api.transactions as any)[':id'].$put({
+        param: { id: props.editingRow.id },
+        json: {
+          transaction_date: transactionDate.value,
+          actor_name: (props.editingRow as any).actor_name || actorName.value,
+          type: transactionType.value,
+          source_or_destination: formattedSource,
+          amount: totalAmount,
+          notes: storeOrNotes.value.trim() || null,
+        },
+      })
+
+      if (!res.ok) {
+        const errJson = (await res.json().catch(() => ({}))) as any
+        throw new Error(errJson?.error || 'Gagal memperbarui transaksi')
+      }
+
+      await queryClient.invalidateQueries({ queryKey: ['transactions'] })
+      emit('success', 'Transaksi berhasil diperbarui.')
+      emit('update:visible', false)
+      return
+    }
+
+    // 2. Mode Tambah Baru (Single maupun Multi-Item + Ongkir & Diskon)
+    const batchCode = generateBatchCode()
+    const baseNote = storeOrNotes.value.trim()
+    const hasMultipleEntries =
+      validItems.length > 1 ||
+      Number(shippingAndFee.value || 0) > 0 ||
+      Number(discountAmount.value || 0) > 0
+
+    const combinedNote = hasMultipleEntries
+      ? `[${batchCode}]${baseNote ? ' ' + baseNote : ''}`
+      : baseNote || null
+
+    const payloads: Array<{
+      transaction_date: string
+      actor_name: string
+      type: 'IN' | 'OUT'
+      source_or_destination: string
+      amount: number
+      notes: string | null
+    }> = []
+
+    for (const item of validItems) {
+      const unitPrice = Number(item.harga_satuan)
+      const qty = Number(item.jml)
+      const lineTotal = unitPrice * qty
+      const formattedName =
+        qty > 1
+          ? `${item.nama_barang.trim()} (${qty} x Rp ${unitPrice.toLocaleString('id-ID')})`
+          : item.nama_barang.trim()
+
+      payloads.push({
+        transaction_date: transactionDate.value,
+        actor_name: actorName.value,
+        type: transactionType.value,
+        source_or_destination: formattedName,
+        amount: lineTotal,
+        notes: combinedNote,
+      })
+    }
+
+    // Tambahkan baris Ongkir & Biaya Layanan jika diisi (khusus Pengeluaran)
+    const feeNominal = Number(shippingAndFee.value || 0)
+    if (transactionType.value === 'OUT' && feeNominal > 0) {
+      payloads.push({
+        transaction_date: transactionDate.value,
+        actor_name: actorName.value,
+        type: 'OUT',
+        source_or_destination: 'Ongkir & Biaya Layanan',
+        amount: feeNominal,
+        notes: combinedNote,
+      })
+    }
+
+    // Tambahkan baris Potongan / Voucher Diskon jika diisi (sebagai pengurang beban keluar)
+    const discNominal = Number(discountAmount.value || 0)
+    if (transactionType.value === 'OUT' && discNominal > 0) {
+      payloads.push({
+        transaction_date: transactionDate.value,
+        actor_name: actorName.value,
+        type: 'IN',
+        source_or_destination: 'Potongan / Voucher Diskon Belanja',
+        amount: discNominal,
+        notes: combinedNote,
+      })
+    }
+
+    for (let i = 0; i < payloads.length; i++) {
+      submitProgress.value = `Menyimpan item ${i + 1} dari ${payloads.length}...`
+      const res = await api.api.transactions.$post({
+        json: payloads[i],
+      })
+
+      if (!res.ok) {
+        const errJson = (await res.json().catch(() => ({}))) as any
+        throw new Error(errJson?.error || `Gagal menyimpan pada item ke-${i + 1}`)
+      }
+    }
+
+    await queryClient.invalidateQueries({ queryKey: ['transactions'] })
+    emit(
+      'success',
+      payloads.length > 1
+        ? `Berhasil menyimpan ${payloads.length} rincian transaksi (${batchCode}).`
+        : 'Transaksi baru berhasil ditambahkan.'
+    )
+    emit('update:visible', false)
+  } catch (err: any) {
+    emit('error', err.message || 'Terjadi kesalahan saat menyimpan transaksi.')
+  } finally {
+    isSubmitting.value = false
+    submitProgress.value = ''
+  }
 }
 </script>
 
@@ -118,134 +282,261 @@ function closeModal() {
   <Teleport to="body">
     <div
       v-if="visible"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4"
+      class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-2xs overflow-y-auto"
       @click.self="closeModal"
     >
-      <div class="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-lg overflow-hidden">
-        <div class="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
-          <h3 class="text-lg font-bold text-slate-800">
-            {{ editingRow ? 'Edit Transaksi Kas' : 'Tambah Transaksi Baru' }}
-          </h3>
+      <div class="w-full max-w-3xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden my-auto">
+        <!-- Header Modal -->
+        <div class="px-6 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+          <div>
+            <h2 class="text-lg font-bold text-slate-900">
+              {{ editingRow ? 'Edit Transaksi Kas' : 'Catat Transaksi Kas (Single / Banyak Barang)' }}
+            </h2>
+            <p class="text-xs text-slate-500 mt-0.5">
+              {{
+                editingRow
+                  ? 'Perbarui rincian nominal atau keterangan baris transaksi'
+                  : 'Bisa input banyak barang sekaligus beserta ongkir dan potongan voucher'
+              }}
+            </p>
+          </div>
           <button
             type="button"
-            class="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg cursor-pointer"
+            :disabled="isSubmitting"
+            class="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 transition cursor-pointer"
             @click="closeModal"
           >
             ✕
           </button>
         </div>
 
-        <form class="p-6 space-y-4" @submit.prevent="saveMutation.mutate()">
-          <div class="flex flex-col gap-1.5">
-            <label class="text-sm font-semibold text-slate-700">Jenis Transaksi</label>
-            <div class="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-xl">
-              <button
-                type="button"
-                class="py-2 rounded-lg text-sm font-semibold transition cursor-pointer"
-                :class="
-                  formType === 'IN'
-                    ? 'bg-emerald-600 text-white shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                "
-                @click="formType = 'IN'"
-              >
-                Pemasukan (Masuk)
-              </button>
-              <button
-                type="button"
-                class="py-2 rounded-lg text-sm font-semibold transition cursor-pointer"
-                :class="
-                  formType === 'OUT'
-                    ? 'bg-rose-600 text-white shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                "
-                @click="formType = 'OUT'"
-              >
-                Pengeluaran (Keluar)
-              </button>
+        <form class="p-6 space-y-5 max-h-[82vh] overflow-y-auto" @submit.prevent="handleSubmit">
+          <!-- Baris 1: Jenis Transaksi, Tanggal, Keterangan Toko/Sumber -->
+          <div class="grid grid-cols-1 sm:grid-cols-12 gap-4">
+            <div class="sm:col-span-4 space-y-1.5">
+              <label class="block text-xs font-semibold text-slate-700">Jenis Transaksi</label>
+              <div class="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl">
+                <button
+                  type="button"
+                  class="py-2 rounded-lg text-xs font-bold transition cursor-pointer"
+                  :class="
+                    transactionType === 'OUT'
+                      ? 'bg-rose-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  "
+                  @click="transactionType = 'OUT'"
+                >
+                  Pengeluaran
+                </button>
+                <button
+                  type="button"
+                  class="py-2 rounded-lg text-xs font-bold transition cursor-pointer"
+                  :class="
+                    transactionType === 'IN'
+                      ? 'bg-emerald-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  "
+                  @click="transactionType = 'IN'"
+                >
+                  Pemasukan
+                </button>
+              </div>
             </div>
-          </div>
 
-          <div class="flex flex-col gap-1.5">
-            <label class="text-sm font-semibold text-slate-700">Tanggal</label>
-            <input
-              v-model="formDate"
-              type="date"
-              required
-              class="w-full px-3.5 py-2 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
-            />
-          </div>
-
-          <div class="flex flex-col gap-1.5">
-            <label class="text-sm font-semibold text-slate-700">Nama Barang</label>
-            <input
-              v-model="formNamaBarang"
-              type="text"
-              placeholder="Misal: Voucher Android / Belanja DVD / Print Modul"
-              required
-              class="w-full px-3.5 py-2 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
-            />
-          </div>
-
-          <div class="grid grid-cols-2 gap-3">
-            <div class="flex flex-col gap-1.5">
-              <label class="text-sm font-semibold text-slate-700">Harga Satuan (Rp)</label>
+            <div class="sm:col-span-4 space-y-1.5">
+              <label class="block text-xs font-semibold text-slate-700">Tanggal Transaksi</label>
               <input
-                v-model.number="formHargaSatuan"
-                type="number"
-                min="1"
-                placeholder="0"
+                v-model="transactionDate"
+                type="date"
                 required
-                class="w-full px-3.5 py-2 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                class="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
               />
             </div>
 
-            <div class="flex flex-col gap-1.5">
-              <label class="text-sm font-semibold text-slate-700">Jml (Jumlah)</label>
+            <div class="sm:col-span-4 space-y-1.5">
+              <label class="block text-xs font-semibold text-slate-700">Toko / Keterangan Nota</label>
               <input
-                v-model.number="formJml"
-                type="number"
-                min="1"
-                required
-                class="w-full px-3.5 py-2 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                v-model="storeOrNotes"
+                type="text"
+                placeholder="Misal: Belanja Shopee / Praktikum"
+                class="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
               />
             </div>
           </div>
 
-          <div class="p-3.5 bg-slate-50 rounded-xl border border-slate-200 flex items-center justify-between">
-            <span class="text-sm font-medium text-slate-600">Total Harga Otomatis:</span>
-            <span
-              class="text-base font-bold"
-              :class="formType === 'IN' ? 'text-emerald-600' : 'text-rose-600'"
+          <!-- Daftar Rincian Barang -->
+          <div class="space-y-2.5">
+            <div class="flex items-center justify-between">
+              <label class="text-xs font-bold uppercase tracking-wider text-slate-600">
+                Daftar Barang / Keperluan ({{ items.length }} item)
+              </label>
+
+              <button
+                v-if="!editingRow"
+                type="button"
+                class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 transition cursor-pointer"
+                @click="addItemRow"
+              >
+                <span>+ Tambah Baris Barang</span>
+              </button>
+            </div>
+
+            <div class="space-y-2.5">
+              <div
+                v-for="(item, idx) in items"
+                :key="item.id"
+                class="p-3 rounded-xl bg-slate-50 border border-slate-200/80 grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end"
+              >
+                <div class="sm:col-span-5 space-y-1">
+                  <label class="text-[11px] font-semibold text-slate-500">
+                    {{ idx + 1 }}. Nama Barang
+                  </label>
+                  <input
+                    v-model="item.nama_barang"
+                    type="text"
+                    required
+                    placeholder="Contoh: Kabel UTP Cat6 / Konektor RJ45"
+                    class="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                  />
+                </div>
+
+                <div class="sm:col-span-3 space-y-1">
+                  <label class="text-[11px] font-semibold text-slate-500">Harga Satuan (Rp)</label>
+                  <input
+                    v-model.number="item.harga_satuan"
+                    type="number"
+                    min="1"
+                    required
+                    placeholder="10000"
+                    class="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm text-slate-800 tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                  />
+                </div>
+
+                <div class="sm:col-span-2 space-y-1">
+                  <label class="text-[11px] font-semibold text-slate-500">Jumlah</label>
+                  <input
+                    v-model.number="item.jml"
+                    type="number"
+                    min="1"
+                    required
+                    class="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm text-slate-800 text-center tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                  />
+                </div>
+
+                <div class="sm:col-span-2 flex items-center justify-between sm:justify-end gap-2 pb-1">
+                  <div class="text-right tabular-nums">
+                    <span class="block text-[10px] text-slate-400">Subtotal</span>
+                    <span class="text-xs font-bold text-slate-800">
+                      {{ formatRupiah(Number(item.harga_satuan || 0) * Number(item.jml || 0)) }}
+                    </span>
+                  </div>
+
+                  <button
+                    v-if="!editingRow && items.length > 1"
+                    type="button"
+                    title="Hapus Baris"
+                    class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                    @click="removeItemRow(idx)"
+                  >
+                    ✕
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Tombol Tambah Baris Bawah untuk Mempermudah Input Panjang -->
+            <button
+              v-if="!editingRow"
+              type="button"
+              class="w-full py-2 rounded-xl border border-dashed border-slate-300 text-xs font-semibold text-slate-600 hover:border-emerald-500 hover:text-emerald-700 hover:bg-emerald-50/40 transition cursor-pointer"
+              @click="addItemRow"
             >
-              {{ formatRupiah(formTotalHarga) }}
-            </span>
+              + Tambah Barang Lainnya ke Nota Ini
+            </button>
           </div>
 
-          <div class="flex flex-col gap-1.5">
-            <label class="text-sm font-semibold text-slate-700">Catatan Tambahan (Opsional)</label>
-            <textarea
-              v-model="formNotes"
-              rows="2"
-              placeholder="Keterangan detail jika diperlukan..."
-              class="w-full px-3.5 py-2 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
-            ></textarea>
+          <!-- Penyesuaian Ongkir & Potongan Voucher (Khusus Pengeluaran Baru) -->
+          <div
+            v-if="!editingRow && transactionType === 'OUT'"
+            class="p-4 rounded-xl bg-amber-50/60 border border-amber-200/80 space-y-3"
+          >
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-bold text-amber-900">
+                Penyesuaian Struk Belanja (Opsional — Agar Klop dengan Screenshot)
+              </span>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div class="space-y-1">
+                <label class="block text-xs font-medium text-slate-700">
+                  Ongkir & Biaya Layanan (+)
+                </label>
+                <input
+                  v-model.number="shippingAndFee"
+                  type="number"
+                  min="0"
+                  placeholder="Contoh: 5000"
+                  class="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm text-slate-800 tabular-nums focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
+                />
+              </div>
+
+              <div class="space-y-1">
+                <label class="block text-xs font-medium text-slate-700">
+                  Potongan / Voucher Gratis Ongkir (-)
+                </label>
+                <input
+                  v-model.number="discountAmount"
+                  type="number"
+                  min="0"
+                  placeholder="Contoh: 3000"
+                  class="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm text-slate-800 tabular-nums focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
+                />
+              </div>
+            </div>
           </div>
 
-          <div class="flex justify-end gap-2.5 pt-3 border-t border-slate-200">
+          <!-- Ringkasan Total Akhir -->
+          <div class="p-4 rounded-xl bg-slate-900 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <span class="text-xs text-slate-400 block">
+                {{
+                  transactionType === 'OUT'
+                    ? 'Total Pembayaran Akhir (Pastikan sama dengan total di struk/screenshot)'
+                    : 'Total Pemasukan Kas'
+                }}
+              </span>
+              <span v-if="submitProgress" class="text-xs text-emerald-400 font-medium mt-0.5 block">
+                {{ submitProgress }}
+              </span>
+            </div>
+
+            <div class="text-right tabular-nums">
+              <span
+                class="text-xl sm:text-2xl font-bold"
+                :class="transactionType === 'OUT' ? 'text-rose-400' : 'text-emerald-400'"
+              >
+                {{ transactionType === 'OUT' ? '-' : '+' }} {{ formatRupiah(grandTotal) }}
+              </span>
+            </div>
+          </div>
+
+          <!-- Tombol Aksi Bawah -->
+          <div class="pt-2 flex items-center justify-end gap-2.5">
             <button
               type="button"
-              class="px-4 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100 transition cursor-pointer"
+              :disabled="isSubmitting"
+              class="px-4 py-2.5 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100 transition cursor-pointer"
               @click="closeModal"
             >
               Batal
             </button>
+
             <button
               type="submit"
-              :disabled="saveMutation.isPending.value"
-              class="px-5 py-2 rounded-lg text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 shadow-xs transition cursor-pointer"
+              :disabled="isSubmitting"
+              class="px-5 py-2.5 rounded-xl text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 shadow-xs transition cursor-pointer"
             >
-              {{ saveMutation.isPending.value ? 'Menyimpan...' : editingRow ? 'Simpan Perubahan' : 'Simpan Transaksi' }}
+              {{ isSubmitting ? 'Menyimpan...' : editingRow ? 'Simpan Perubahan' : 'Simpan Semua Transaksi' }}
             </button>
           </div>
         </form>
