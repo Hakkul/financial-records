@@ -1,7 +1,9 @@
 import { hc } from 'hono/client'
 import type { AppType } from 'api/src/index'
 
-export const api = hc<AppType>('/', {
+const API_URL = import.meta.env.VITE_API_URL || '/'
+
+export const api = hc<AppType>(API_URL, {
   fetch: (input: RequestInfo | URL, init?: RequestInit) => {
     const token = localStorage.getItem('access_token')
     const headers = new Headers(
