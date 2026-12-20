@@ -14,6 +14,7 @@ const transactionItemSchema = z.object({
   expense_category: z.enum(['BELANJA', 'PINJAMAN']).optional().nullable(),
   borrower_name: z.string().optional().nullable(),
   loan_status: z.enum(['BELUM_LUNAS', 'LUNAS']).optional().nullable(),
+  parent_loan_id: z.number().int().positive().optional().nullable(),
 })
 
 const bulkTransactionSchema = z.object({
@@ -22,6 +23,8 @@ const bulkTransactionSchema = z.object({
 
 const repaySchema = z.object({
   transaction_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Format tanggal harus YYYY-MM-DD').optional(),
+  amount: z.number().positive('Nominal pembayaran harus lebih dari 0').optional(),
+  notes: z.string().optional().nullable(),
 })
 
 export const transactionRoutes = new Hono<AppEnv>()
@@ -163,6 +166,7 @@ export const transactionRoutes = new Hono<AppEnv>()
   )
 
   // 5. Tandai pinjaman lunas + otomatis buat Pemasukan pengembalian dana
+  // 5. Catat pelunasan / cicilan pinjaman + hitung sisa otomatis
   .post(
     '/:id/repay',
     requireRole(['admin', 'super_admin']),
@@ -175,6 +179,7 @@ export const transactionRoutes = new Hono<AppEnv>()
       const user = c.get('user')
       const supabase = getSupabaseAdmin(c.env)
 
+      // Ambil data pinjaman induk
       const { data: loan, error: fetchErr } = await supabase
         .from('transactions')
         .select('*')
@@ -189,33 +194,82 @@ export const transactionRoutes = new Hono<AppEnv>()
         return c.json({ error: 'Pinjaman ini sudah lunas' }, 400)
       }
 
+      // Hitung total cicilan yang sudah pernah masuk sebelumnya
+      const { data: prevRepayments } = await supabase
+        .from('transactions')
+        .select('amount')
+        .eq('parent_loan_id', id)
+        .eq('type', 'IN')
+
+      const alreadyPaid = (prevRepayments || []).reduce((sum, r) => sum + Number(r.amount || 0), 0)
+      const totalLoan = Number(loan.amount)
+      const remainingBefore = Math.max(totalLoan - alreadyPaid, 0)
+
+      const payAmount = body.amount ? Number(body.amount) : remainingBefore
+      if (payAmount <= 0) {
+        return c.json({ error: 'Nominal pembayaran harus lebih dari 0' }, 400)
+      }
+      if (payAmount > remainingBefore) {
+        return c.json(
+          { error: `Nominal melebihi sisa pinjaman (Rp ${remainingBefore.toLocaleString('id-ID')})` },
+          400
+        )
+      }
+
       const borrower = loan.borrower_name || loan.actor_name
       const repayDate = body.transaction_date || new Date().toISOString().slice(0, 10)
+      const newRemaining = remainingBefore - payAmount
+      const isNowPaidOff = newRemaining <= 0
 
-      const { error: statusErr } = await supabase
-        .from('transactions')
-        .update({
-          loan_status: 'LUNAS',
-          updated_by: user.id,
-        })
-        .eq('id', id)
-
-      if (statusErr) return c.json({ error: statusErr.message }, 500)
+      // 1. Insert baris Pemasukan (IN) melalui RPC agar saldo berantai langsung naik
+      const label = isNowPaidOff ? 'Pelunasan Pinjaman' : 'Cicilan Pinjaman'
+      const defaultNote = isNowPaidOff
+        ? `Pelunasan penuh pinjaman #${loan.id} (${loan.transaction_date})`
+        : `Cicilan pinjaman #${loan.id} — sisa Rp ${newRemaining.toLocaleString('id-ID')}`
 
       const { data: repayment, error: insertErr } = await supabase.rpc('insert_single_transaction', {
         p_transaction_date: repayDate,
         p_actor_name: borrower,
         p_type: 'IN',
-        p_source_or_destination: `Pelunasan Pinjaman - ${borrower}`,
-        p_amount: Number(loan.amount),
-        p_notes: `Pelunasan untuk pinjaman #${loan.id} (${loan.transaction_date})`,
+        p_source_or_destination: `${label} - ${borrower}`,
+        p_amount: payAmount,
+        p_notes: body.notes?.trim() || defaultNote,
         p_recorded_by: user.id,
       })
 
       if (insertErr) return c.json({ error: insertErr.message }, 500)
 
+      // 2. Hubungkan baris pemasukan tadi ke pinjaman induk (parent_loan_id)
+      const insertedId =
+        typeof repayment === 'number'
+          ? repayment
+          : Array.isArray(repayment)
+            ? repayment[0]?.id
+            : repayment?.id
+
+      if (insertedId) {
+        await supabase
+          .from('transactions')
+          .update({ parent_loan_id: id })
+          .eq('id', insertedId)
+      }
+
+      // 3. Jika sisa sudah 0, ubah status pinjaman induk menjadi LUNAS
+      if (isNowPaidOff) {
+        const { error: statusErr } = await supabase
+          .from('transactions')
+          .update({ loan_status: 'LUNAS', updated_by: user.id })
+          .eq('id', id)
+
+        if (statusErr) return c.json({ error: statusErr.message }, 500)
+      }
+
       return c.json({
-        message: `Pinjaman atas nama ${borrower} ditandai lunas dan kas masuk telah dicatat`,
+        message: isNowPaidOff
+          ? `Pinjaman atas nama ${borrower} telah LUNAS.`
+          : `Cicilan Rp ${payAmount.toLocaleString('id-ID')} dicatat. Sisa pinjaman ${borrower}: Rp ${newRemaining.toLocaleString('id-ID')}.`,
+        remaining: newRemaining,
+        loan_status: isNowPaidOff ? 'LUNAS' : 'BELUM_LUNAS',
         data: repayment,
       })
     }
