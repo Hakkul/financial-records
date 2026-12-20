@@ -28,3 +28,8 @@ dist-ssr
 .env.*
 !.env.example
 .dev.vars
+
+VITE_API_URL=https://upj-tkj.hakkullqoull.workers.dev
+VITE_GDRIVE_UPLOAD_URL=https://script.google.com/macros/s/AKfycbw-9gLrogdZZVq2lRJrSwAcqs5iHCY9gbmrJvjP8n-ZprOq8CyEiEF4XKpDCEhW7hEmQA/exec
+
+.wrangler/

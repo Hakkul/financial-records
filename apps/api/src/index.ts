@@ -10,7 +10,16 @@ const app = new Hono<AppEnv>()
 app.use(
   '/api/*',
   cors({
-    origin: ['http://localhost:5173'],
+    origin: (origin) => {
+      if (
+        origin.startsWith('http://localhost') ||
+        origin === 'https://upj-tkj-smkdt.pages.dev' ||
+        origin.endsWith('.upj-tkj-smkdt.pages.dev')
+      ) {
+        return origin
+      }
+      return 'https://upj-tkj-smkdt.pages.dev'
+    },
     allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowHeaders: ['Content-Type', 'Authorization'],
   })
