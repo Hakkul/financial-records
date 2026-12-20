@@ -1,5 +1,5 @@
 import { createMiddleware } from 'hono/factory'
-import { Bindings, getSupabaseAdmin, getSupabaseAnon } from '../lib/supabase'
+import { type Bindings, getSupabaseAdmin, getSupabaseAnon } from '../lib/supabase'
 
 export type UserRole = 'super_admin' | 'admin' | 'client'
 

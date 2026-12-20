@@ -2,7 +2,7 @@ import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
 import { getSupabaseAnon } from '../lib/supabase'
-import { AppEnv, requireAuth } from '../middlewares/auth'
+import { type AppEnv, requireAuth } from '../middlewares/auth'
 
 const loginSchema = z.object({
   email: z.string().email(),

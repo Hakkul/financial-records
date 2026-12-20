@@ -2,7 +2,7 @@ import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
 import { getSupabaseAdmin } from '../lib/supabase'
-import { AppEnv, requireAuth, requireRole } from '../middlewares/auth'
+import { type AppEnv, requireAuth, requireRole } from '../middlewares/auth'
 
 const createUserSchema = z.object({
   full_name: z.string().min(2, 'Nama lengkap wajib diisi'),

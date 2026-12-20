@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
-import { AppEnv } from './middlewares/auth'
+import type { AppEnv } from './middlewares/auth'
 import { authRoutes } from './routes/auth'
 import { transactionRoutes } from './routes/transactions'
 import { userRoutes } from './routes/users'

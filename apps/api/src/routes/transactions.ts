@@ -2,7 +2,7 @@ import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
 import { getSupabaseAdmin } from '../lib/supabase'
-import { AppEnv, requireAuth, requireRole } from '../middlewares/auth'
+import { type AppEnv, requireAuth, requireRole } from '../middlewares/auth'
 
 const transactionItemSchema = z.object({
   transaction_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Format tanggal harus YYYY-MM-DD'),
