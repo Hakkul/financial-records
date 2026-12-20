@@ -31,9 +31,14 @@ const submitProgress = ref('')
 // Form Header Umum
 const transactionDate = ref<string>(new Date().toISOString().split('T')[0])
 const transactionType = ref<'IN' | 'OUT'>('OUT')
+const expenseCategory = ref<'BELANJA' | 'PINJAMAN'>('BELANJA')
 const storeOrNotes = ref<string>('')
 
-// Daftar Barang Multi-Item
+// Khusus Pinjaman
+const borrowerName = ref<string>('')
+const loanAmount = ref<number | null>(null)
+
+// Daftar Barang Multi-Item (Belanja / Pemasukan)
 const items = ref<ItemDraft[]>([])
 
 // Penyesuaian Belanja Marketplace (Ongkir & Diskon)
@@ -65,8 +70,15 @@ watch(
     submitProgress.value = ''
     if (props.editingRow) {
       // Mode Edit Transaksi Satuan
+      const rowAny = props.editingRow as any
       transactionDate.value = props.editingRow.transaction_date
       transactionType.value = props.editingRow.type
+      expenseCategory.value =
+        props.editingRow.type === 'OUT' && rowAny.expense_category === 'PINJAMAN'
+          ? 'PINJAMAN'
+          : 'BELANJA'
+      borrowerName.value = rowAny.borrower_name || ''
+      loanAmount.value = expenseCategory.value === 'PINJAMAN' ? props.editingRow.amount : null
       storeOrNotes.value = props.editingRow.notes || ''
       items.value = [
         {
@@ -79,9 +91,12 @@ watch(
       shippingAndFee.value = null
       discountAmount.value = null
     } else {
-      // Mode Tambah Transaksi Baru (Bisa Banyak Item)
+      // Mode Tambah Transaksi Baru
       transactionDate.value = new Date().toISOString().split('T')[0]
       transactionType.value = 'OUT'
+      expenseCategory.value = 'BELANJA'
+      borrowerName.value = ''
+      loanAmount.value = null
       storeOrNotes.value = ''
       items.value = [createEmptyItem()]
       shippingAndFee.value = null
@@ -99,6 +114,10 @@ function removeItemRow(index: number) {
   items.value.splice(index, 1)
 }
 
+const isLoanMode = computed(
+  () => transactionType.value === 'OUT' && expenseCategory.value === 'PINJAMAN'
+)
+
 // Perhitungan Otomatis
 const itemsSubtotal = computed(() =>
   items.value.reduce((sum, item) => {
@@ -109,6 +128,9 @@ const itemsSubtotal = computed(() =>
 )
 
 const grandTotal = computed(() => {
+  if (isLoanMode.value) {
+    return Number(loanAmount.value || 0)
+  }
   const fee = Number(shippingAndFee.value || 0)
   const disc = Number(discountAmount.value || 0)
   if (transactionType.value === 'IN') {
@@ -129,29 +151,82 @@ function closeModal() {
 }
 
 async function handleSubmit() {
-  const validItems = items.value.filter((it) => it.nama_barang.trim() !== '')
-  if (validItems.length === 0) {
-    emit('error', 'Minimal isi 1 nama barang atau keperluan transaksi.')
-    return
-  }
-
-  for (let i = 0; i < validItems.length; i++) {
-    const it = validItems[i]
-    if (!it.harga_satuan || it.harga_satuan <= 0 || !it.jml || it.jml <= 0) {
-      emit('error', `Harga satuan dan jumlah pada baris ke-${i + 1} (${it.nama_barang}) harus lebih dari 0.`)
-      return
-    }
-  }
-
-  if (grandTotal.value < 0) {
-    emit('error', 'Potongan/voucher tidak boleh lebih besar dari total belanja.')
-    return
-  }
-
   isSubmitting.value = true
 
   try {
-    // 1. Jika Mode Edit Baris Tunggal
+    // 0. Khusus Mode Pinjaman (Tambah Baru atau Edit)
+    if (isLoanMode.value) {
+      const cleanBorrower = borrowerName.value.trim()
+      const nominal = Number(loanAmount.value || 0)
+
+      if (!cleanBorrower) {
+        throw new Error('Nama peminjam wajib diisi.')
+      }
+      if (!nominal || nominal <= 0) {
+        throw new Error('Nominal uang yang dipinjam harus lebih dari 0.')
+      }
+
+      const payload = {
+        transaction_date: transactionDate.value,
+        actor_name: cleanBorrower,
+        type: 'OUT' as const,
+        source_or_destination: `Pinjaman - ${cleanBorrower}`,
+        amount: nominal,
+        notes: storeOrNotes.value.trim() || null,
+        expense_category: 'PINJAMAN' as const,
+        borrower_name: cleanBorrower,
+        loan_status:
+          ((props.editingRow as any)?.loan_status as 'BELUM_LUNAS' | 'LUNAS' | undefined) ||
+          'BELUM_LUNAS',
+      }
+
+      if (props.editingRow) {
+        const res = await (api.api.transactions as any)[':id'].$put({
+          param: { id: props.editingRow.id },
+          json: payload,
+        })
+        if (!res.ok) {
+          const errJson = (await res.json().catch(() => ({}))) as any
+          throw new Error(errJson?.error || 'Gagal memperbarui data pinjaman')
+        }
+        await queryClient.invalidateQueries({ queryKey: ['transactions'] })
+        emit('success', 'Data pinjaman berhasil diperbarui.')
+      } else {
+        const res = await api.api.transactions.$post({
+          json: payload,
+        })
+        if (!res.ok) {
+          const errJson = (await res.json().catch(() => ({}))) as any
+          throw new Error(errJson?.error || 'Gagal mencatat pinjaman')
+        }
+        await queryClient.invalidateQueries({ queryKey: ['transactions'] })
+        emit('success', `Pinjaman atas nama ${cleanBorrower} berhasil dicatat.`)
+      }
+
+      emit('update:visible', false)
+      return
+    }
+
+    // Validasi Belanja / Pemasukan
+    const validItems = items.value.filter((it) => it.nama_barang.trim() !== '')
+    if (validItems.length === 0) {
+      throw new Error('Minimal isi 1 nama barang atau keperluan transaksi.')
+    }
+
+    for (let i = 0; i < validItems.length; i++) {
+      const it = validItems[i]
+      if (!it.harga_satuan || it.harga_satuan <= 0 || !it.jml || it.jml <= 0) {
+        throw new Error(
+          `Harga satuan dan jumlah pada baris ke-${i + 1} (${it.nama_barang}) harus lebih dari 0.`
+        )
+      }
+    }
+
+    if (grandTotal.value < 0) {
+      throw new Error('Potongan/voucher tidak boleh lebih besar dari total belanja.')
+    }
+
+    // 1. Jika Mode Edit Baris Tunggal (Belanja / Pemasukan)
     if (props.editingRow) {
       const target = validItems[0]
       const totalAmount = Number(target.harga_satuan) * Number(target.jml)
@@ -169,6 +244,9 @@ async function handleSubmit() {
           source_or_destination: formattedSource,
           amount: totalAmount,
           notes: storeOrNotes.value.trim() || null,
+          expense_category: transactionType.value === 'OUT' ? 'BELANJA' : null,
+          borrower_name: null,
+          loan_status: null,
         },
       })
 
@@ -202,6 +280,7 @@ async function handleSubmit() {
       source_or_destination: string
       amount: number
       notes: string | null
+      expense_category?: 'BELANJA' | 'PINJAMAN' | null
     }> = []
 
     for (const item of validItems) {
@@ -220,10 +299,10 @@ async function handleSubmit() {
         source_or_destination: formattedName,
         amount: lineTotal,
         notes: combinedNote,
+        expense_category: transactionType.value === 'OUT' ? 'BELANJA' : null,
       })
     }
 
-    // Tambahkan baris Ongkir & Biaya Layanan jika diisi (khusus Pengeluaran)
     const feeNominal = Number(shippingAndFee.value || 0)
     if (transactionType.value === 'OUT' && feeNominal > 0) {
       payloads.push({
@@ -233,10 +312,10 @@ async function handleSubmit() {
         source_or_destination: 'Ongkir & Biaya Layanan',
         amount: feeNominal,
         notes: combinedNote,
+        expense_category: 'BELANJA',
       })
     }
 
-    // Tambahkan baris Potongan / Voucher Diskon jika diisi (sebagai pengurang beban keluar)
     const discNominal = Number(discountAmount.value || 0)
     if (transactionType.value === 'OUT' && discNominal > 0) {
       payloads.push({
@@ -296,7 +375,7 @@ async function handleSubmit() {
               {{
                 editingRow
                   ? 'Perbarui rincian nominal atau keterangan baris transaksi'
-                  : 'Bisa input banyak barang sekaligus beserta ongkir dan potongan voucher'
+                  : 'Catat pemasukan, belanja barang, atau uang kas yang dipinjam'
               }}
             </p>
           </div>
@@ -311,7 +390,7 @@ async function handleSubmit() {
         </div>
 
         <form class="p-6 space-y-5 max-h-[82vh] overflow-y-auto" @submit.prevent="handleSubmit">
-          <!-- Baris 1: Jenis Transaksi, Tanggal, Keterangan Toko/Sumber -->
+          <!-- Baris 1: Jenis Transaksi, Tanggal, Keterangan -->
           <div class="grid grid-cols-1 sm:grid-cols-12 gap-4">
             <div class="sm:col-span-4 space-y-1.5">
               <label class="block text-xs font-semibold text-slate-700">Jenis Transaksi</label>
@@ -354,18 +433,87 @@ async function handleSubmit() {
             </div>
 
             <div class="sm:col-span-4 space-y-1.5">
-              <label class="block text-xs font-semibold text-slate-700">Toko / Keterangan Nota</label>
+              <label class="block text-xs font-semibold text-slate-700">
+                {{ isLoanMode ? 'Keperluan / Catatan (Opsional)' : 'Toko / Keterangan Nota' }}
+              </label>
               <input
                 v-model="storeOrNotes"
                 type="text"
-                placeholder="Misal: Belanja Shopee / Praktikum"
+                :placeholder="isLoanMode ? 'Misal: Uang jalan / talangan' : 'Misal: Belanja Shopee / Praktikum'"
                 class="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
               />
             </div>
           </div>
 
-          <!-- Daftar Rincian Barang -->
-          <div class="space-y-2.5">
+          <!-- Sub-pilihan Pengeluaran: Belanja vs Pinjaman -->
+          <div v-if="transactionType === 'OUT'" class="space-y-1.5">
+            <label class="block text-xs font-semibold text-slate-700">Kategori Pengeluaran</label>
+            <div class="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                class="px-4 py-2.5 rounded-xl border text-xs font-bold transition cursor-pointer flex items-center justify-center gap-2"
+                :class="
+                  expenseCategory === 'BELANJA'
+                    ? 'bg-rose-50 border-rose-400 text-rose-700'
+                    : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                "
+                @click="expenseCategory = 'BELANJA'"
+              >
+                <span>🛒</span>
+                <span>Pengeluaran Belanja</span>
+              </button>
+
+              <button
+                type="button"
+                class="px-4 py-2.5 rounded-xl border text-xs font-bold transition cursor-pointer flex items-center justify-center gap-2"
+                :class="
+                  expenseCategory === 'PINJAMAN'
+                    ? 'bg-amber-50 border-amber-400 text-amber-800'
+                    : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                "
+                @click="expenseCategory = 'PINJAMAN'"
+              >
+                <span>🤝</span>
+                <span>Uang Dipinjam</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Form Khusus Pinjaman -->
+          <div
+            v-if="isLoanMode"
+            class="p-4 rounded-xl bg-amber-50/70 border border-amber-200 grid grid-cols-1 sm:grid-cols-2 gap-4"
+          >
+            <div class="space-y-1.5">
+              <label class="block text-xs font-semibold text-amber-900">
+                Dipinjam oleh siapa? <span class="text-rose-500">*</span>
+              </label>
+              <input
+                v-model="borrowerName"
+                type="text"
+                required
+                placeholder="Contoh: Pak Budi / XI TKJ 1 / Andi"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-amber-300 bg-white text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
+              />
+            </div>
+
+            <div class="space-y-1.5">
+              <label class="block text-xs font-semibold text-amber-900">
+                Nominal Uang Dipinjam (Rp) <span class="text-rose-500">*</span>
+              </label>
+              <input
+                v-model.number="loanAmount"
+                type="number"
+                min="1"
+                required
+                placeholder="Contoh: 50000"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-amber-300 bg-white text-sm text-slate-800 tabular-nums focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
+              />
+            </div>
+          </div>
+
+          <!-- Daftar Rincian Barang (Belanja / Pemasukan) -->
+          <div v-else class="space-y-2.5">
             <div class="flex items-center justify-between">
               <label class="text-xs font-bold uppercase tracking-wider text-slate-600">
                 Daftar Barang / Keperluan ({{ items.length }} item)
@@ -444,7 +592,6 @@ async function handleSubmit() {
               </div>
             </div>
 
-            <!-- Tombol Tambah Baris Bawah untuk Mempermudah Input Panjang -->
             <button
               v-if="!editingRow"
               type="button"
@@ -455,9 +602,9 @@ async function handleSubmit() {
             </button>
           </div>
 
-          <!-- Penyesuaian Ongkir & Potongan Voucher (Khusus Pengeluaran Baru) -->
+          <!-- Penyesuaian Ongkir & Potongan Voucher (Khusus Pengeluaran Belanja Baru) -->
           <div
-            v-if="!editingRow && transactionType === 'OUT'"
+            v-if="!editingRow && transactionType === 'OUT' && expenseCategory === 'BELANJA'"
             class="p-4 rounded-xl bg-amber-50/60 border border-amber-200/80 space-y-3"
           >
             <div class="flex items-center justify-between">
@@ -500,9 +647,11 @@ async function handleSubmit() {
             <div>
               <span class="text-xs text-slate-400 block">
                 {{
-                  transactionType === 'OUT'
-                    ? 'Total Pembayaran Akhir (Pastikan sama dengan total di struk/screenshot)'
-                    : 'Total Pemasukan Kas'
+                  isLoanMode
+                    ? 'Total Uang Kas yang Dipinjamkan'
+                    : transactionType === 'OUT'
+                      ? 'Total Pembayaran Akhir (Pastikan sama dengan total di struk/screenshot)'
+                      : 'Total Pemasukan Kas'
                 }}
               </span>
               <span v-if="submitProgress" class="text-xs text-emerald-400 font-medium mt-0.5 block">
@@ -513,7 +662,7 @@ async function handleSubmit() {
             <div class="text-right tabular-nums">
               <span
                 class="text-xl sm:text-2xl font-bold"
-                :class="transactionType === 'OUT' ? 'text-rose-400' : 'text-emerald-400'"
+                :class="isLoanMode ? 'text-amber-400' : transactionType === 'OUT' ? 'text-rose-400' : 'text-emerald-400'"
               >
                 {{ transactionType === 'OUT' ? '-' : '+' }} {{ formatRupiah(grandTotal) }}
               </span>
@@ -534,9 +683,18 @@ async function handleSubmit() {
             <button
               type="submit"
               :disabled="isSubmitting"
-              class="px-5 py-2.5 rounded-xl text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 shadow-xs transition cursor-pointer"
+              class="px-5 py-2.5 rounded-xl text-sm font-semibold text-white disabled:opacity-50 shadow-xs transition cursor-pointer"
+              :class="isLoanMode ? 'bg-amber-600 hover:bg-amber-700' : 'bg-emerald-600 hover:bg-emerald-700'"
             >
-              {{ isSubmitting ? 'Menyimpan...' : editingRow ? 'Simpan Perubahan' : 'Simpan Semua Transaksi' }}
+              {{
+                isSubmitting
+                  ? 'Menyimpan...'
+                  : editingRow
+                    ? 'Simpan Perubahan'
+                    : isLoanMode
+                      ? 'Catat Pinjaman'
+                      : 'Simpan Semua Transaksi'
+              }}
             </button>
           </div>
         </form>
