@@ -85,11 +85,11 @@ function cleanDisplayNotes(notes?: string | null): string {
 <template>
   <div class="w-full min-w-0 bg-white rounded-2xl border border-slate-200/90 shadow-xs overflow-hidden">
     <!-- Toolbar Atas Tabel: Tab Filter Cepat + Legenda -->
-    <div class="px-4 sm:px-5 py-3.5 bg-white border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
-      <div class="inline-flex items-center p-1 rounded-xl bg-slate-100 gap-1">
+    <div class="px-3 sm:px-5 py-3.5 bg-white border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+      <div class="grid grid-cols-3 w-full sm:inline-flex sm:w-auto items-center p-1 rounded-xl bg-slate-100 gap-1">
         <button
           type="button"
-          class="px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5"
+          class="flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 px-1.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-all cursor-pointer"
           :class="
             typeFilter === 'ALL'
               ? 'bg-white text-slate-900 shadow-2xs'
@@ -108,7 +108,7 @@ function cleanDisplayNotes(notes?: string | null): string {
 
         <button
           type="button"
-          class="px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5"
+          class="flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 px-1.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-all cursor-pointer"
           :class="
             typeFilter === 'IN'
               ? 'bg-emerald-600 text-white shadow-2xs'
@@ -127,7 +127,7 @@ function cleanDisplayNotes(notes?: string | null): string {
 
         <button
           type="button"
-          class="px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5"
+          class="flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 px-1.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-all cursor-pointer"
           :class="
             typeFilter === 'OUT'
               ? 'bg-rose-600 text-white shadow-2xs'
