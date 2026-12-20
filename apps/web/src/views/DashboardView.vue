@@ -10,6 +10,11 @@ import TransactionTable from '../components/TransactionTable.vue'
 import TransactionFormModal from '../components/TransactionFormModal.vue'
 import ExcelImportDialog from '../components/ExcelImportDialog.vue'
 import PeriodMonthPicker, { type PeriodSelection } from '../components/PeriodMonthPicker.vue'
+import ReceiptPreviewModal from '../components/ReceiptPreviewModal.vue'
+
+
+const isReceiptModalOpen = ref(false)
+const selectedReceiptRow = ref<MappedTransaction | null>(null)
 
 // 1. Toast Notification State
 const toastState = ref<{ show: boolean; type: 'success' | 'error'; message: string }>({
@@ -238,6 +243,11 @@ function openEditModal(row: MappedTransaction) {
   showFormDialog.value = true
 }
 
+function openReceiptModal(row: MappedTransaction) {
+  selectedReceiptRow.value = row
+  isReceiptModalOpen.value = true
+}
+
 function handleExcelSuccess(msg: string) {
   showToast('success', msg)
   refetch()
@@ -385,6 +395,7 @@ function handleExcelSuccess(msg: string) {
       :is-loading="isLoading"
       :can-edit="isAdminOrAbove"
       @edit="openEditModal"
+      @receipt="openReceiptModal"
     />
 
     <!-- Komponen 3: Modal Tambah / Edit Transaksi -->
@@ -394,6 +405,13 @@ function handleExcelSuccess(msg: string) {
       @success="(msg) => showToast('success', msg)"
       @error="(msg) => showToast('error', msg)"
     />
+
+<ReceiptPreviewModal
+  v-model:visible="isReceiptModalOpen"
+  :target-row="selectedReceiptRow"
+  :all-transactions="mappedTransactions"
+  @updated="refetch"
+/>
 
     <!-- Dialog Import & Template Excel -->
     <ExcelImportDialog

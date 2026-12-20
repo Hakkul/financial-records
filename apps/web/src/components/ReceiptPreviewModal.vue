@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { ref, computed } from 'vue'
 import { formatRupiah } from '../lib/format'
+import { uploadReceiptToDrive } from '../lib/gdrive'
+import { api } from '../lib/api'
 import type { MappedTransaction } from '../types/transaction'
 
 const props = defineProps<{
@@ -11,7 +13,13 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'update:visible', value: boolean): void
+  (e: 'updated'): void
 }>()
+
+const fileInputRef = ref<HTMLInputElement | null>(null)
+const isUploading = ref(false)
+const uploadError = ref('')
+const localUploadedUrl = ref<string | null>(null)
 
 function extractBatchCode(notes?: string | null): string | null {
   if (!notes) return null
@@ -56,6 +64,7 @@ const cleanNoteDisplay = computed(() => {
 })
 
 const driveReceiptUrl = computed(() => {
+  if (localUploadedUrl.value) return localUploadedUrl.value
   for (const item of groupedItems.value) {
     const url = extractReceiptUrl(item.notes)
     if (url) return url
@@ -63,7 +72,7 @@ const driveReceiptUrl = computed(() => {
   return null
 })
 
-// Hitung total bersih pengeluaran dalam 1 nota (OUT menambah beban, IN/voucher mengurangi beban)
+// Hitung total bersih pengeluaran dalam 1 nota
 const netTotalOut = computed(() => {
   return groupedItems.value.reduce((acc, item) => {
     const nominal = Number(item.harga_satuan || 0) * Number(item.jml || 1)
@@ -73,10 +82,67 @@ const netTotalOut = computed(() => {
 })
 
 function closeModal() {
+  localUploadedUrl.value = null
+  uploadError.value = ''
   emit('update:visible', false)
 }
 
-// Cetak / Simpan sebagai PDF lewat dialog Print bersih
+function triggerFilePick() {
+  uploadError.value = ''
+  fileInputRef.value?.click()
+}
+
+async function handleFileSelected(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file || !props.targetRow) return
+
+  isUploading.value = true
+  uploadError.value = ''
+
+  try {
+    // 1. Kirim foto dari device langsung ke Google Drive lewat Apps Script
+    const ext = file.name.split('.').pop() || 'jpg'
+    const fileName = `bukti_${batchCodeDisplay.value}_${Date.now()}.${ext}`
+    const result = await uploadReceiptToDrive(file, fileName)
+
+    if (!result?.url) {
+      throw new Error('URL Google Drive tidak diterima dari server.')
+    }
+
+    // 2. Tempelkan tag [BUKTI:...] ke catatan transaksi utama
+    const oldNotes = props.targetRow.notes || ''
+    const cleanedNotes = oldNotes.replace(/\[BUKTI:https?:\/\/[^\]]+\]/g, '').trim()
+    const newNotes = `${cleanedNotes} [BUKTI:${result.url}]`.trim()
+
+    // 3. Simpan perubahan ke backend
+const res = await api.api.transactions[':id'].$put({
+      param: { id: String(props.targetRow.id) },
+      json: {
+        transaction_date: props.targetRow.transaction_date,
+        actor_name: props.targetRow.actor_name || 'Admin TKJ',
+        type: props.targetRow.type,
+        amount: props.targetRow.amount,
+        source_or_destination: props.targetRow.source_or_destination,
+        notes: newNotes,
+      },
+    })
+
+    if (!res.ok) {
+      throw new Error('Foto sudah masuk Google Drive, tetapi gagal menyimpan link ke database.')
+    }
+
+    // Tampilkan link langsung & refresh tabel di DashboardView
+    localUploadedUrl.value = result.url
+    emit('updated')
+  } catch (err: any) {
+    uploadError.value = err?.message || 'Gagal mengunggah foto bukti ke Google Drive.'
+  } finally {
+    isUploading.value = false
+    input.value = ''
+  }
+}
+
 function handlePrintPdf() {
   if (!props.targetRow) return
 
@@ -158,7 +224,6 @@ function handlePrintPdf() {
   }, 250)
 }
 
-// Render Struk sebagai Gambar PNG langsung lewat HTML5 Canvas (siap kirim ke WA)
 function handleDownloadPng() {
   if (!props.targetRow) return
 
@@ -174,15 +239,12 @@ function handleDownloadPng() {
   const ctx = canvas.getContext('2d')
   if (!ctx) return
 
-  // Background putih bersih
   ctx.fillStyle = '#ffffff'
   ctx.fillRect(0, 0, width, totalHeight)
 
-  // Top Accent Bar Emerald
   ctx.fillStyle = '#059669'
   ctx.fillRect(0, 0, width, 12)
 
-  // Header
   ctx.fillStyle = '#064e3b'
   ctx.font = 'bold 24px sans-serif'
   ctx.textAlign = 'center'
@@ -192,7 +254,6 @@ function handleDownloadPng() {
   ctx.font = '14px sans-serif'
   ctx.fillText('Bukti Rincian Belanja & Operasional Jurusan', width / 2, 78)
 
-  // Garis pemisah header
   ctx.strokeStyle = '#cbd5e1'
   ctx.lineWidth = 1.5
   ctx.beginPath()
@@ -200,7 +261,6 @@ function handleDownloadPng() {
   ctx.lineTo(width - 36, 98)
   ctx.stroke()
 
-  // Metadata Nota
   ctx.textAlign = 'left'
   ctx.fillStyle = '#334155'
   ctx.font = 'bold 14px sans-serif'
@@ -211,7 +271,6 @@ function handleDownloadPng() {
     ctx.fillText(`Catatan  : ${cleanNoteDisplay.value.slice(0, 52)}`, 36, 170)
   }
 
-  // Daftar Barang
   let y = headerHeight + 10
   groupedItems.value.forEach((item, index) => {
     const subtotal = Number(item.harga_satuan || 0) * Number(item.jml || 1)
@@ -232,7 +291,6 @@ function handleDownloadPng() {
     ctx.font = 'bold 15px sans-serif'
     ctx.fillText(`${isDiscount ? '- ' : ''}${formatRupiah(subtotal)}`, width - 36, y + 8)
 
-    // Garis putus-putus antar item
     ctx.strokeStyle = '#e2e8f0'
     ctx.beginPath()
     ctx.moveTo(36, y + 34)
@@ -242,7 +300,6 @@ function handleDownloadPng() {
     y += rowHeight
   })
 
-  // Kotak Total Akhir
   const boxY = y + 10
   ctx.fillStyle = '#0f172a'
   ctx.beginPath()
@@ -259,7 +316,6 @@ function handleDownloadPng() {
   ctx.font = 'bold 22px sans-serif'
   ctx.fillText(formatRupiah(Math.abs(netTotalOut.value)), width - 56, boxY + 37)
 
-  // Footer
   ctx.textAlign = 'center'
   ctx.fillStyle = '#64748b'
   ctx.font = '12px sans-serif'
@@ -271,7 +327,6 @@ function handleDownloadPng() {
     boxY + 92
   )
 
-  // Trigger download PNG
   const link = document.createElement('a')
   link.download = `Struk_${batchCodeDisplay.value}.png`
   link.href = canvas.toDataURL('image/png')
@@ -363,9 +418,10 @@ function handleDownloadPng() {
               </span>
             </div>
 
-            <!-- Tautan Bukti Google Drive jika ada -->
-            <div v-if="driveReceiptUrl" class="pt-1 text-center">
+            <!-- Upload Foto Bukti dari Device & Tautan Google Drive -->
+            <div class="pt-2 text-center space-y-2 border-t border-dashed border-slate-200">
               <a
+                v-if="driveReceiptUrl"
                 :href="driveReceiptUrl"
                 target="_blank"
                 rel="noopener noreferrer"
@@ -373,6 +429,30 @@ function handleDownloadPng() {
               >
                 <span>📎 Buka Lampiran Foto Bukti di Google Drive</span>
               </a>
+
+              <input
+                ref="fileInputRef"
+                type="file"
+                accept="image/*"
+                class="hidden"
+                @change="handleFileSelected"
+              />
+
+              <div>
+                <button
+                  type="button"
+                  :disabled="isUploading"
+                  class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold text-sky-700 bg-sky-50 hover:bg-sky-100 border border-sky-200 disabled:opacity-50 transition cursor-pointer"
+                  @click="triggerFilePick"
+                >
+                  <span v-if="isUploading">⏳ Mengunggah foto ke Google Drive...</span>
+                  <span v-else>{{ driveReceiptUrl ? '🔄 Ganti Foto Bukti Struk' : '📤 Upload Foto Struk dari Device' }}</span>
+                </button>
+              </div>
+
+              <p v-if="uploadError" class="text-[11px] text-rose-600 font-medium">
+                {{ uploadError }}
+              </p>
             </div>
           </div>
         </div>
