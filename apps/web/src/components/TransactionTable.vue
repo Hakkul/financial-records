@@ -14,30 +14,66 @@ const emit = defineEmits<{
   (e: 'receipt', row: MappedTransaction): void
 }>()
 
-const typeFilter = ref<'ALL' | 'IN' | 'OUT'>('ALL')
+const typeFilter = ref<'ALL' | 'IN' | 'OUT' | 'LOAN'>('ALL')
 
 const currentPage = ref(1)
 const pageSize = ref(15)
 const showPageSizeMenu = ref(false)
 const pageSizeOptions = [15, 30, 50, 100]
 
+function isLoanRow(row: MappedTransaction): boolean {
+  return row.type === 'OUT' && (row as any).expense_category === 'PINJAMAN'
+}
+
+function isRepaymentRow(row: MappedTransaction): boolean {
+  return row.type === 'IN' && Boolean((row as any).parent_loan_id)
+}
+
+function isLoanPaidOff(row: MappedTransaction): boolean {
+  return (row as any).loan_status === 'LUNAS'
+}
+
+// Hitung total cicilan yang sudah masuk untuk setiap parent_loan_id
+const paidByLoanMap = computed(() => {
+  const map = new Map<number, number>()
+  for (const item of props.transactions) {
+    const parentId = (item as any).parent_loan_id
+    if (item.type === 'IN' && parentId) {
+      const pid = Number(parentId)
+      map.set(pid, (map.get(pid) || 0) + Number(item.amount || 0))
+    }
+  }
+  return map
+})
+
+function getRemainingLoan(row: MappedTransaction): number {
+  const total = Number(row.amount || 0)
+  const paid = paidByLoanMap.value.get(Number(row.id)) || 0
+  return Math.max(total - paid, 0)
+}
+
 const counts = computed(() => {
   let inCount = 0
   let outCount = 0
+  let loanCount = 0
   for (const item of props.transactions) {
     if (item.type === 'IN') inCount++
+    else if (isLoanRow(item)) loanCount++
     else outCount++
   }
   return {
     all: props.transactions.length,
     in: inCount,
     out: outCount,
+    loan: loanCount,
   }
 })
 
 const displayTransactions = computed(() => {
   if (typeFilter.value === 'ALL') return props.transactions
-  return props.transactions.filter((item) => item.type === typeFilter.value)
+  if (typeFilter.value === 'IN') return props.transactions.filter((item) => item.type === 'IN')
+  if (typeFilter.value === 'LOAN') return props.transactions.filter((item) => isLoanRow(item))
+  return props.transactions.filter((item) => item.type === 'OUT' && !isLoanRow(item))
 })
 
 watch([() => props.transactions.length, typeFilter], () => {
@@ -57,11 +93,13 @@ const paginatedTransactions = computed(() => {
 const pageTotals = computed(() => {
   let income = 0
   let expense = 0
+  let loan = 0
   for (const row of paginatedTransactions.value) {
     if (row.type === 'IN') income += Number(row.amount || 0)
+    else if (isLoanRow(row)) loan += Number(row.amount || 0)
     else expense += Number(row.amount || 0)
   }
-  return { income, expense }
+  return { income, expense, loan }
 })
 
 function selectPageSize(size: number) {
@@ -84,12 +122,12 @@ function cleanDisplayNotes(notes?: string | null): string {
 
 <template>
   <div class="w-full min-w-0 bg-white rounded-2xl border border-slate-200/90 shadow-xs overflow-hidden">
-    <!-- Toolbar Atas Tabel: Tab Filter Cepat + Legenda -->
+    <!-- Toolbar Atas Tabel: 4 Tab Filter Cepat + Legenda -->
     <div class="px-3 sm:px-5 py-3.5 bg-white border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
-      <div class="grid grid-cols-3 w-full sm:inline-flex sm:w-auto items-center p-1 rounded-xl bg-slate-100 gap-1">
+      <div class="grid grid-cols-2 sm:inline-flex sm:w-auto w-full items-center p-1 rounded-xl bg-slate-100 gap-1">
         <button
           type="button"
-          class="flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 px-1.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-all cursor-pointer"
+          class="flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer"
           :class="
             typeFilter === 'ALL'
               ? 'bg-white text-slate-900 shadow-2xs'
@@ -108,7 +146,7 @@ function cleanDisplayNotes(notes?: string | null): string {
 
         <button
           type="button"
-          class="flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 px-1.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-all cursor-pointer"
+          class="flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer"
           :class="
             typeFilter === 'IN'
               ? 'bg-emerald-600 text-white shadow-2xs'
@@ -127,7 +165,7 @@ function cleanDisplayNotes(notes?: string | null): string {
 
         <button
           type="button"
-          class="flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 px-1.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-all cursor-pointer"
+          class="flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer"
           :class="
             typeFilter === 'OUT'
               ? 'bg-rose-600 text-white shadow-2xs'
@@ -143,16 +181,39 @@ function cleanDisplayNotes(notes?: string | null): string {
             {{ counts.out }}
           </span>
         </button>
+
+        <button
+          type="button"
+          class="flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer"
+          :class="
+            typeFilter === 'LOAN'
+              ? 'bg-amber-600 text-white shadow-2xs'
+              : 'text-slate-600 hover:text-amber-700'
+          "
+          @click="typeFilter = 'LOAN'"
+        >
+          <span>Pinjaman</span>
+          <span
+            class="px-1.5 py-0.2 rounded-full text-[10px]"
+            :class="typeFilter === 'LOAN' ? 'bg-amber-500 text-white' : 'bg-amber-100 text-amber-800'"
+          >
+            {{ counts.loan }}
+          </span>
+        </button>
       </div>
 
-      <div class="hidden sm:flex items-center gap-4 text-xs text-slate-500">
+      <div class="hidden lg:flex items-center gap-4 text-xs text-slate-500">
         <span class="inline-flex items-center gap-1.5">
           <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
           Kas Masuk
         </span>
         <span class="inline-flex items-center gap-1.5">
           <span class="w-2 h-2 rounded-full bg-rose-500"></span>
-          Kas Keluar
+          Belanja
+        </span>
+        <span class="inline-flex items-center gap-1.5">
+          <span class="w-2 h-2 rounded-full bg-amber-500"></span>
+          Pinjaman
         </span>
       </div>
     </div>
@@ -176,9 +237,13 @@ function cleanDisplayNotes(notes?: string | null): string {
         :key="'m-' + row.id"
         class="p-4 space-y-2.5 border-l-4 transition"
         :class="
-          row.type === 'IN'
-            ? 'border-l-emerald-500 hover:bg-emerald-50/30'
-            : 'border-l-rose-500 bg-rose-50/15 hover:bg-rose-50/30'
+          isLoanRow(row)
+            ? 'border-l-amber-500 bg-amber-50/20 hover:bg-amber-50/40'
+            : isRepaymentRow(row)
+              ? 'border-l-sky-500 bg-sky-50/15 hover:bg-sky-50/30'
+              : row.type === 'IN'
+                ? 'border-l-emerald-500 hover:bg-emerald-50/30'
+                : 'border-l-rose-500 bg-rose-50/15 hover:bg-rose-50/30'
         "
       >
         <div class="flex items-center justify-between gap-2">
@@ -192,6 +257,28 @@ function cleanDisplayNotes(notes?: string | null): string {
 
           <div class="flex items-center gap-1.5">
             <span
+              v-if="isLoanRow(row)"
+              class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold"
+              :class="
+                isLoanPaidOff(row)
+                  ? 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/20'
+                  : 'bg-amber-50 text-amber-800 ring-1 ring-inset ring-amber-600/25'
+              "
+            >
+              <span class="w-1.5 h-1.5 rounded-full" :class="isLoanPaidOff(row) ? 'bg-emerald-500' : 'bg-amber-500'"></span>
+              {{ isLoanPaidOff(row) ? 'Lunas' : 'Pinjaman' }}
+            </span>
+
+            <span
+              v-else-if="isRepaymentRow(row)"
+              class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-sky-50 text-sky-700 ring-1 ring-inset ring-sky-600/20"
+            >
+              <span class="w-1.5 h-1.5 rounded-full bg-sky-500"></span>
+              Pelunasan
+            </span>
+
+            <span
+              v-else
               class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold"
               :class="
                 row.type === 'IN'
@@ -204,7 +291,7 @@ function cleanDisplayNotes(notes?: string | null): string {
             </span>
 
             <button
-              v-if="row.type === 'OUT'"
+              v-if="row.type === 'OUT' && !isLoanRow(row)"
               type="button"
               title="Export Struk / Nota"
               class="px-2 py-1 rounded-lg text-[11px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 transition cursor-pointer"
@@ -231,8 +318,15 @@ function cleanDisplayNotes(notes?: string | null): string {
           <p class="font-semibold text-slate-800 text-sm leading-snug">
             {{ row.nama_barang }}
           </p>
-          <p class="text-xs text-slate-500 mt-0.5 tabular-nums">
+          <p v-if="!isLoanRow(row)" class="text-xs text-slate-500 mt-0.5 tabular-nums">
             {{ formatRupiah(row.harga_satuan) }} × <span class="font-semibold text-slate-700">{{ row.jml }}</span> unit
+          </p>
+          <p v-else class="text-xs mt-0.5 tabular-nums font-medium" :class="isLoanPaidOff(row) ? 'text-emerald-700' : 'text-amber-700'">
+            {{
+              isLoanPaidOff(row)
+                ? 'Status: Sudah lunas'
+                : `Sisa belum dibayar: ${formatRupiah(getRemainingLoan(row))}`
+            }}
           </p>
 
           <div
@@ -260,7 +354,15 @@ function cleanDisplayNotes(notes?: string | null): string {
             <span class="text-slate-400 block text-[11px]">Total Harga</span>
             <span
               class="font-bold text-sm"
-              :class="row.type === 'IN' ? 'text-emerald-600' : 'text-rose-600'"
+              :class="
+                isLoanRow(row)
+                  ? 'text-amber-700'
+                  : isRepaymentRow(row)
+                    ? 'text-sky-600'
+                    : row.type === 'IN'
+                      ? 'text-emerald-600'
+                      : 'text-rose-600'
+              "
             >
               {{ row.type === 'IN' ? '+' : '-' }} {{ formatRupiah(row.amount) }}
             </span>
@@ -287,7 +389,7 @@ function cleanDisplayNotes(notes?: string | null): string {
             <th class="px-4 py-3.5 text-right whitespace-nowrap">Harga Satuan</th>
             <th class="px-4 py-3.5 text-center w-20">Jml</th>
             <th class="px-4 py-3.5 text-right whitespace-nowrap">Total Harga</th>
-            <th class="px-4 py-3.5 text-center w-32">Jenis</th>
+            <th class="px-4 py-3.5 text-center w-36">Jenis</th>
             <th class="px-4 py-3.5 text-right whitespace-nowrap">Saldo</th>
             <th class="px-4 py-3.5 text-center w-28">Aksi</th>
           </tr>
@@ -321,9 +423,13 @@ function cleanDisplayNotes(notes?: string | null): string {
             :key="row.id"
             class="group transition-colors duration-150 border-l-4"
             :class="
-              row.type === 'IN'
-                ? 'border-l-emerald-500/70 hover:bg-emerald-50/40'
-                : 'border-l-rose-500 bg-rose-50/20 hover:bg-rose-50/50'
+              isLoanRow(row)
+                ? 'border-l-amber-500 bg-amber-50/25 hover:bg-amber-50/55'
+                : isRepaymentRow(row)
+                  ? 'border-l-sky-500 bg-sky-50/15 hover:bg-sky-50/40'
+                  : row.type === 'IN'
+                    ? 'border-l-emerald-500/70 hover:bg-emerald-50/40'
+                    : 'border-l-rose-500 bg-rose-50/20 hover:bg-rose-50/50'
             "
           >
             <td class="px-4 py-3 text-center">
@@ -342,12 +448,19 @@ function cleanDisplayNotes(notes?: string | null): string {
               <div class="font-semibold text-slate-800 group-hover:text-slate-950 transition-colors">
                 {{ row.nama_barang }}
               </div>
+              <div v-if="isLoanRow(row)" class="mt-0.5 text-xs font-medium tabular-nums" :class="isLoanPaidOff(row) ? 'text-emerald-700' : 'text-amber-700'">
+                {{
+                  isLoanPaidOff(row)
+                    ? '✓ Sudah lunas'
+                    : `Sisa belum dibayar: ${formatRupiah(getRemainingLoan(row))}`
+                }}
+              </div>
               <div
                 v-if="cleanDisplayNotes(row.notes) || extractReceiptUrl(row.notes)"
                 class="mt-1 flex flex-wrap items-center gap-2"
               >
                 <span v-if="cleanDisplayNotes(row.notes)" class="text-xs text-slate-400">
-                  • {{ cleanDisplayNotes(row.notes) }}
+                  - {{ cleanDisplayNotes(row.notes) }}
                 </span>
 
                 <a
@@ -374,13 +487,46 @@ function cleanDisplayNotes(notes?: string | null): string {
 
             <td
               class="px-4 py-3 font-bold text-right whitespace-nowrap tabular-nums"
-              :class="row.type === 'IN' ? 'text-emerald-600' : 'text-rose-600'"
+              :class="
+                isLoanRow(row)
+                  ? 'text-amber-700'
+                  : isRepaymentRow(row)
+                    ? 'text-sky-600'
+                    : row.type === 'IN'
+                      ? 'text-emerald-600'
+                      : 'text-rose-600'
+              "
             >
               {{ row.type === 'IN' ? '+' : '-' }} {{ formatRupiah(row.amount) }}
             </td>
 
-            <td class="px-4 py-3 text-center">
+            <td class="px-4 py-3 text-center whitespace-nowrap">
               <span
+                v-if="isLoanRow(row)"
+                class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold"
+                :class="
+                  isLoanPaidOff(row)
+                    ? 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/25'
+                    : 'bg-amber-50 text-amber-800 ring-1 ring-inset ring-amber-600/30'
+                "
+              >
+                <span
+                  class="w-1.5 h-1.5 rounded-full"
+                  :class="isLoanPaidOff(row) ? 'bg-emerald-500' : 'bg-amber-500'"
+                ></span>
+                {{ isLoanPaidOff(row) ? 'Pinjaman • Lunas' : 'Pinjaman' }}
+              </span>
+
+              <span
+                v-else-if="isRepaymentRow(row)"
+                class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-sky-50 text-sky-700 ring-1 ring-inset ring-sky-600/25"
+              >
+                <span class="w-1.5 h-1.5 rounded-full bg-sky-500"></span>
+                Pelunasan
+              </span>
+
+              <span
+                v-else
                 class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold"
                 :class="
                   row.type === 'IN'
@@ -408,7 +554,7 @@ function cleanDisplayNotes(notes?: string | null): string {
             <td class="px-4 py-3 text-center">
               <div class="inline-flex items-center justify-center gap-1.5">
                 <button
-                  v-if="row.type === 'OUT'"
+                  v-if="row.type === 'OUT' && !isLoanRow(row)"
                   type="button"
                   title="Export Struk / Nota"
                   class="px-2 py-1 rounded-lg text-[11px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 transition cursor-pointer"
@@ -445,6 +591,9 @@ function cleanDisplayNotes(notes?: string | null): string {
               </div>
               <div v-if="pageTotals.expense > 0" class="text-rose-600">
                 - {{ formatRupiah(pageTotals.expense) }}
+              </div>
+              <div v-if="pageTotals.loan > 0" class="text-amber-700">
+                - {{ formatRupiah(pageTotals.loan) }} (Pinjaman)
               </div>
             </td>
             <td colspan="3" class="px-4 py-3 text-right text-slate-500 tabular-nums">

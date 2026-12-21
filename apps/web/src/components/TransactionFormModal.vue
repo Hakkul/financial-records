@@ -42,6 +42,7 @@ const loanAmount = ref<number | null>(null)
 const incomeCategory = ref<'PENJUALAN' | 'PELUNASAN'>('PENJUALAN')
 const selectedLoanId = ref<number | null>(null)
 const repaymentAmount = ref<number | null>(null)
+const repaymentMethod = ref<'TUNAI' | 'BARANG'>('TUNAI')
 
 // Daftar Barang Multi-Item (Belanja / Penjualan Umum)
 const items = ref<ItemDraft[]>([])
@@ -123,8 +124,7 @@ const remainingAfterPay = computed(() => {
   return selectedLoan.value.remaining - Number(repaymentAmount.value || 0)
 })
 
-watch(
-  () => props.visible,
+watch( () => props.visible,
   (isOpen) => {
     if (!isOpen) return
 
@@ -143,6 +143,7 @@ watch(
       incomeCategory.value = 'PENJUALAN'
       selectedLoanId.value = null
       repaymentAmount.value = null
+      repaymentMethod.value = 'TUNAI'
       storeOrNotes.value = props.editingRow.notes || ''
       items.value = [
         {
@@ -231,12 +232,18 @@ async function handleSubmit() {
         )
       }
 
+      const rawNote = storeOrNotes.value.trim()
+      const finalNotes =
+        repaymentMethod.value === 'BARANG'
+          ? `[Via Belanja Barang]${rawNote ? ' ' + rawNote : ''}`
+          : rawNote || null
+
       const res = await (api.api.transactions as any)[':id'].repay.$post({
         param: { id: selectedLoan.value.id },
         json: {
           transaction_date: transactionDate.value,
           amount: payNominal,
-          notes: storeOrNotes.value.trim() || null,
+          notes: finalNotes,
         },
       })
 
@@ -654,11 +661,50 @@ async function handleSubmit() {
             </div>
           </div>
 
+          
+
           <!-- Form Khusus Pelunasan / Cicilan Pinjaman (IN) -->
           <div
             v-else-if="isRepaymentMode"
             class="p-4 rounded-xl bg-sky-50/70 border border-sky-200 space-y-4"
           >
+          <div class="space-y-1.5">
+              <label class="block text-xs font-semibold text-sky-900">
+                Metode Pengembalian
+              </label>
+              <div class="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  class="px-3 py-2 rounded-lg border text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1.5"
+                  :class="
+                    repaymentMethod === 'TUNAI'
+                      ? 'bg-sky-600 border-sky-600 text-white shadow-2xs'
+                      : 'bg-white border-sky-200 text-sky-800 hover:bg-sky-100/60'
+                  "
+                  @click="repaymentMethod = 'TUNAI'"
+                >
+                  <span>💵</span>
+                  <span>Tunai / Transfer</span>
+                </button>
+
+                <button
+                  type="button"
+                  class="px-3 py-2 rounded-lg border text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1.5"
+                  :class="
+                    repaymentMethod === 'BARANG'
+                      ? 'bg-sky-600 border-sky-600 text-white shadow-2xs'
+                      : 'bg-white border-sky-200 text-sky-800 hover:bg-sky-100/60'
+                  "
+                  @click="repaymentMethod = 'BARANG'"
+                >
+                  <span>📦</span>
+                  <span>Belanja Barang</span>
+                </button>
+              </div>
+              <p v-if="repaymentMethod === 'BARANG'" class="text-[11px] text-sky-800/80">
+                Catatan otomatis diberi label <strong>[Via Belanja Barang]</strong> agar jelas bahwa uang kembali dalam bentuk barang.
+              </p>
+            </div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div class="space-y-1.5">
                 <label class="block text-xs font-semibold text-sky-900">
