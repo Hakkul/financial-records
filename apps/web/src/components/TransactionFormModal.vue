@@ -44,12 +44,30 @@ const selectedLoanId = ref<number | null>(null)
 const repaymentAmount = ref<number | null>(null)
 const repaymentMethod = ref<'TUNAI' | 'BARANG'>('TUNAI')
 
-// Daftar Barang Multi-Item (Belanja / Penjualan Umum)
+// Daftar Barang Multi-Item (Belanja / Penjualan Umum / Pelunasan via Barang)
 const items = ref<ItemDraft[]>([])
 
 // Penyesuaian Belanja Marketplace (Ongkir & Diskon)
 const shippingAndFee = ref<number | null>(null)
 const discountAmount = ref<number | null>(null)
+
+const loadedTransactions = ref<any[]>([])
+const isLoadingLoans = ref(false)
+
+async function fetchUnpaidLoans() {
+  isLoadingLoans.value = true
+  try {
+    const res = await api.api.transactions.$get()
+    if (res.ok) {
+      const json = (await res.json()) as any
+      loadedTransactions.value = Array.isArray(json) ? json : json?.data || []
+    }
+  } catch (err) {
+    console.error('Gagal memuat daftar pinjaman:', err)
+  } finally {
+    isLoadingLoans.value = false
+  }
+}
 
 // Ambil nama penginput dari user yang sedang login
 const actorName = computed(() => {
@@ -76,10 +94,13 @@ const isRepaymentMode = computed(
   () => !props.editingRow && transactionType.value === 'IN' && incomeCategory.value === 'PELUNASAN'
 )
 
+const isRepaymentByGoods = computed(
+  () => isRepaymentMode.value && repaymentMethod.value === 'BARANG'
+)
+
 // Ambil daftar pinjaman belum lunas dari cache query ['transactions']
 const unpaidLoans = computed(() => {
-  const cached = queryClient.getQueryData<any>(['transactions'])
-  const rows: any[] = Array.isArray(cached) ? cached : cached?.data || []
+  const rows = loadedTransactions.value
 
   // Hitung total cicilan yang sudah masuk per parent_loan_id
   const paidByLoan = new Map<number, number>()
@@ -112,19 +133,45 @@ const selectedLoan = computed(() =>
   unpaidLoans.value.find((l) => l.id === selectedLoanId.value) || null
 )
 
-// Saat peminjam dipilih, otomatis isi nominal sesuai sisa hutang
+// Saat peminjam dipilih, otomatis isi nominal sesuai sisa hutang (khusus mode Tunai)
 watch(selectedLoanId, (newId) => {
   const found = unpaidLoans.value.find((l) => l.id === newId)
   repaymentAmount.value = found ? found.remaining : null
 })
 
+// Perhitungan Otomatis
+const itemsSubtotal = computed(() =>
+  items.value.reduce((sum, item) => {
+    const price = Number(item.harga_satuan || 0)
+    const qty = Number(item.jml || 0)
+    return sum + price * qty
+  }, 0)
+)
+
+const effectiveRepaymentAmount = computed(() => {
+  if (isRepaymentByGoods.value) return itemsSubtotal.value
+  return Number(repaymentAmount.value || 0)
+})
+
 // Sisa setelah pembayaran saat ini
 const remainingAfterPay = computed(() => {
   if (!selectedLoan.value) return 0
-  return selectedLoan.value.remaining - Number(repaymentAmount.value || 0)
+  return selectedLoan.value.remaining - effectiveRepaymentAmount.value
 })
 
-watch( () => props.visible,
+const grandTotal = computed(() => {
+  if (isLoanMode.value) return Number(loanAmount.value || 0)
+  if (isRepaymentMode.value) return effectiveRepaymentAmount.value
+  const fee = Number(shippingAndFee.value || 0)
+  const disc = Number(discountAmount.value || 0)
+  if (transactionType.value === 'IN') {
+    return itemsSubtotal.value
+  }
+  return itemsSubtotal.value + fee - disc
+})
+
+watch(
+  () => props.visible,
   (isOpen) => {
     if (!isOpen) return
 
@@ -165,13 +212,22 @@ watch( () => props.visible,
       incomeCategory.value = 'PENJUALAN'
       selectedLoanId.value = null
       repaymentAmount.value = null
+      repaymentMethod.value = 'TUNAI'
       storeOrNotes.value = ''
       items.value = [createEmptyItem()]
       shippingAndFee.value = null
       discountAmount.value = null
+
+      fetchUnpaidLoans()
     }
   }
 )
+
+watch(incomeCategory, (newCat) => {
+  if (props.visible && !props.editingRow && newCat === 'PELUNASAN') {
+    fetchUnpaidLoans()
+  }
+})
 
 function addItemRow() {
   items.value.push(createEmptyItem())
@@ -181,26 +237,6 @@ function removeItemRow(index: number) {
   if (items.value.length <= 1) return
   items.value.splice(index, 1)
 }
-
-// Perhitungan Otomatis
-const itemsSubtotal = computed(() =>
-  items.value.reduce((sum, item) => {
-    const price = Number(item.harga_satuan || 0)
-    const qty = Number(item.jml || 0)
-    return sum + price * qty
-  }, 0)
-)
-
-const grandTotal = computed(() => {
-  if (isLoanMode.value) return Number(loanAmount.value || 0)
-  if (isRepaymentMode.value) return Number(repaymentAmount.value || 0)
-  const fee = Number(shippingAndFee.value || 0)
-  const disc = Number(discountAmount.value || 0)
-  if (transactionType.value === 'IN') {
-    return itemsSubtotal.value
-  }
-  return itemsSubtotal.value + fee - disc
-})
 
 function generateBatchCode(): string {
   const datePart = transactionDate.value.replace(/-/g, '')
@@ -217,11 +253,102 @@ async function handleSubmit() {
   isSubmitting.value = true
 
   try {
-    // 1. Khusus Mode Pelunasan / Cicilan Pinjaman
+    // 1. Khusus Mode Pelunasan / Cicilan Pinjaman (Tunai maupun Belanja Barang)
     if (isRepaymentMode.value) {
       if (!selectedLoan.value) {
         throw new Error('Pilih dulu peminjam yang akan melunasi / mencicil.')
       }
+
+      const rawNote = storeOrNotes.value.trim()
+
+      // 1a. Pelunasan via Belanja Barang (Auto: 1x Repay + N baris Pengeluaran Belanja)
+      if (isRepaymentByGoods.value) {
+        const validItems = items.value.filter((it) => it.nama_barang.trim() !== '')
+        if (validItems.length === 0) {
+          throw new Error('Minimal isi 1 nama barang yang dibeli untuk pelunasan.')
+        }
+
+        for (let i = 0; i < validItems.length; i++) {
+          const it = validItems[i]
+          if (!it.harga_satuan || it.harga_satuan <= 0 || !it.jml || it.jml <= 0) {
+            throw new Error(
+              `Harga satuan dan jumlah pada baris ke-${i + 1} (${it.nama_barang}) harus lebih dari 0.`
+            )
+          }
+        }
+
+        const totalGoodsAmount = itemsSubtotal.value
+        if (totalGoodsAmount <= 0) {
+          throw new Error('Total harga barang harus lebih dari 0.')
+        }
+        if (totalGoodsAmount > selectedLoan.value.remaining) {
+          throw new Error(
+            `Total barang (${formatRupiah(totalGoodsAmount)}) melebihi sisa pinjaman (${formatRupiah(selectedLoan.value.remaining)}).`
+          )
+        }
+
+        const batchCode = generateBatchCode()
+        const finalRepayNotes = `[Via Belanja Barang] [${batchCode}]${rawNote ? ' ' + rawNote : ''}`
+
+        // Langkah A: Catat Pemasukan Pelunasan (potong hutang)
+        submitProgress.value = 'Mencatat pelunasan pinjaman...'
+        const repayRes = await (api.api.transactions as any)[':id'].repay.$post({
+          param: { id: selectedLoan.value.id },
+          json: {
+            transaction_date: transactionDate.value,
+            amount: totalGoodsAmount,
+            notes: finalRepayNotes,
+          },
+        })
+
+        if (!repayRes.ok) {
+          const errJson = (await repayRes.json().catch(() => ({}))) as any
+          throw new Error(errJson?.error || 'Gagal mencatat pelunasan pinjaman')
+        }
+
+        const repayJson = (await repayRes.json().catch(() => ({}))) as any
+
+        // Langkah B: Catat setiap barang sebagai Pengeluaran Belanja (saldo kembali netral)
+        const expenseNote = `[${batchCode}] Pelunasan barang oleh ${selectedLoan.value.borrower_name}${rawNote ? ' - ' + rawNote : ''}`
+        for (let i = 0; i < validItems.length; i++) {
+          const item = validItems[i]
+          const unitPrice = Number(item.harga_satuan)
+          const qty = Number(item.jml)
+          const lineTotal = unitPrice * qty
+          const formattedName =
+            qty > 1
+              ? `${item.nama_barang.trim()} (${qty} x Rp ${unitPrice.toLocaleString('id-ID')})`
+              : item.nama_barang.trim()
+
+          submitProgress.value = `Mencatat barang ${i + 1} dari ${validItems.length}...`
+          const res = await api.api.transactions.$post({
+            json: {
+              transaction_date: transactionDate.value,
+              actor_name: actorName.value,
+              type: 'OUT',
+              source_or_destination: formattedName,
+              amount: lineTotal,
+              notes: expenseNote,
+              expense_category: 'BELANJA',
+            },
+          })
+
+          if (!res.ok) {
+            const errJson = (await res.json().catch(() => ({}))) as any
+            throw new Error(errJson?.error || `Gagal mencatat barang ke-${i + 1}`)
+          }
+        }
+
+        await queryClient.invalidateQueries({ queryKey: ['transactions'] })
+        emit(
+          'success',
+          `${repayJson?.message || 'Pelunasan berhasil.'} ${validItems.length} barang belanja ikut tercatat (${batchCode}).`
+        )
+        emit('update:visible', false)
+        return
+      }
+
+      // 1b. Pelunasan Tunai / Transfer
       const payNominal = Number(repaymentAmount.value || 0)
       if (!payNominal || payNominal <= 0) {
         throw new Error('Nominal pembayaran harus lebih dari 0.')
@@ -232,18 +359,12 @@ async function handleSubmit() {
         )
       }
 
-      const rawNote = storeOrNotes.value.trim()
-      const finalNotes =
-        repaymentMethod.value === 'BARANG'
-          ? `[Via Belanja Barang]${rawNote ? ' ' + rawNote : ''}`
-          : rawNote || null
-
       const res = await (api.api.transactions as any)[':id'].repay.$post({
         param: { id: selectedLoan.value.id },
         json: {
           transaction_date: transactionDate.value,
           amount: payNominal,
-          notes: finalNotes,
+          notes: rawNote || null,
         },
       })
 
@@ -661,14 +782,13 @@ async function handleSubmit() {
             </div>
           </div>
 
-          
-
           <!-- Form Khusus Pelunasan / Cicilan Pinjaman (IN) -->
           <div
             v-else-if="isRepaymentMode"
             class="p-4 rounded-xl bg-sky-50/70 border border-sky-200 space-y-4"
           >
-          <div class="space-y-1.5">
+            <!-- Pilihan Metode Pelunasan -->
+            <div class="space-y-1.5">
               <label class="block text-xs font-semibold text-sky-900">
                 Metode Pengembalian
               </label>
@@ -702,11 +822,13 @@ async function handleSubmit() {
                 </button>
               </div>
               <p v-if="repaymentMethod === 'BARANG'" class="text-[11px] text-sky-800/80">
-                Catatan otomatis diberi label <strong>[Via Belanja Barang]</strong> agar jelas bahwa uang kembali dalam bentuk barang.
+                Otomatis mencatat <strong>Pelunasan Pinjaman</strong> sekaligus <strong>Pengeluaran Belanja</strong> untuk setiap barang di bawah (saldo kas tetap seimbang).
               </p>
             </div>
+
+            <!-- Pilih Peminjam & Nominal (Nominal hanya muncul saat mode Tunai) -->
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div class="space-y-1.5">
+              <div class="space-y-1.5" :class="isRepaymentByGoods ? 'sm:col-span-2' : ''">
                 <label class="block text-xs font-semibold text-sky-900">
                   Pilih Peminjam (Belum Lunas) <span class="text-rose-500">*</span>
                 </label>
@@ -715,7 +837,9 @@ async function handleSubmit() {
                   required
                   class="w-full px-3.5 py-2.5 rounded-xl border border-sky-300 bg-white text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-500"
                 >
-                  <option :value="null" disabled>-- Pilih nama peminjam --</option>
+                  <option :value="null" disabled>
+                  {{ isLoadingLoans ? 'Memuat daftar peminjam...' : '-- Pilih nama peminjam --' }}
+                </option>
                   <option v-for="loan in unpaidLoans" :key="loan.id" :value="loan.id">
                     {{ loan.borrower_name }} — Sisa {{ formatRupiah(loan.remaining) }} ({{ loan.transaction_date }})
                   </option>
@@ -725,7 +849,7 @@ async function handleSubmit() {
                 </p>
               </div>
 
-              <div class="space-y-1.5">
+              <div v-if="!isRepaymentByGoods" class="space-y-1.5">
                 <label class="block text-xs font-semibold text-sky-900">
                   Nominal Dibayar (Rp) <span class="text-rose-500">*</span>
                 </label>
@@ -743,7 +867,7 @@ async function handleSubmit() {
 
             <!-- Info Sisa Pinjaman Real-time -->
             <div
-              v-if="selectedLoan && repaymentAmount"
+              v-if="selectedLoan && effectiveRepaymentAmount > 0"
               class="px-3.5 py-2.5 rounded-lg text-xs font-semibold flex items-center justify-between"
               :class="
                 remainingAfterPay < 0
@@ -754,7 +878,7 @@ async function handleSubmit() {
               "
             >
               <span v-if="remainingAfterPay < 0">
-                Nominal melebihi sisa pinjaman!
+                Total melebihi sisa pinjaman {{ formatRupiah(selectedLoan.remaining) }}!
               </span>
               <span v-else-if="remainingAfterPay === 0">
                 ✓ Pinjaman {{ selectedLoan.borrower_name }} akan otomatis ditandai LUNAS.
@@ -765,11 +889,15 @@ async function handleSubmit() {
             </div>
           </div>
 
-          <!-- Daftar Rincian Barang (Belanja / Penjualan Umum) -->
-          <div v-else class="space-y-2.5">
+          <!-- Daftar Rincian Barang (Belanja / Penjualan Umum / Pelunasan via Belanja Barang) -->
+          <div v-if="!isLoanMode && (!isRepaymentMode || isRepaymentByGoods)" class="space-y-2.5">
             <div class="flex items-center justify-between">
               <label class="text-xs font-bold uppercase tracking-wider text-slate-600">
-                Daftar Barang / Keperluan ({{ items.length }} item)
+                {{
+                  isRepaymentByGoods
+                    ? `Daftar Barang yang Dibeli untuk Pelunasan (${items.length} item)`
+                    : `Daftar Barang / Keperluan (${items.length} item)`
+                }}
               </label>
 
               <button
@@ -902,11 +1030,13 @@ async function handleSubmit() {
                 {{
                   isLoanMode
                     ? 'Total Uang Kas yang Dipinjamkan'
-                    : isRepaymentMode
-                      ? 'Total Pembayaran / Cicilan Pinjaman'
-                      : transactionType === 'OUT'
-                        ? 'Total Pembayaran Akhir (Pastikan sama dengan total di struk/screenshot)'
-                        : 'Total Pemasukan Kas'
+                    : isRepaymentByGoods
+                      ? 'Total Pelunasan via Belanja Barang (Memotong Sisa Hutang)'
+                      : isRepaymentMode
+                        ? 'Total Pembayaran / Cicilan Pinjaman'
+                        : transactionType === 'OUT'
+                          ? 'Total Pembayaran Akhir (Pastikan sama dengan total di struk/screenshot)'
+                          : 'Total Pemasukan Kas'
                 }}
               </span>
               <span v-if="submitProgress" class="text-xs text-emerald-400 font-medium mt-0.5 block">
