@@ -83,7 +83,7 @@ async function handleLogin() {
           type="text"
           required
           autocomplete="username"
-          placeholder="Contoh: admintkj"
+          placeholder="Contoh: tkjsmk"
           class="w-full px-4 py-3 rounded-xl border border-slate-300 text-base text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 focus:border-emerald-600 transition"
         />
       </div>
@@ -104,7 +104,7 @@ async function handleLogin() {
             :disabled="isLoading"
             class="w-full py-3.5 px-5 rounded-xl text-base font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 shadow-sm transition cursor-pointer"
           >
-            {{ isLoading ? 'Memproses...' : 'Masuk' }}
+            {{ isLoading ? 'Proses...' : 'Masuk' }}
           </button>
         </form>
       </div>
